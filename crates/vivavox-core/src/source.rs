@@ -34,7 +34,8 @@ pub enum CaptureEvent {
 /// A running capture. Dropping it stops the capture.
 pub struct Capture {
     pub rx: Receiver<CaptureEvent>,
-    _guard: Box<dyn std::any::Any + Send>,
+    // Not necessarily Send (macOS cpal streams are not); the capture stays on the thread that opened it.
+    _guard: Box<dyn std::any::Any>,
 }
 
 pub trait AudioSource: Send + Sync {
