@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" width="1280" height="400">
+  <defs>
+    <radialGradient id="glow" cx="0.5" cy="0.45" r="0.7">
+      <stop offset="0" stop-color="#1d1b17"/>
+      <stop offset="1" stop-color="#070707"/>
+    </radialGradient>
+  </defs>
+  <rect width="1280" height="400" fill="url(#glow)"/>
+  <rect x="0.5" y="0.5" width="1279" height="399" fill="none" stroke="#24231f"/>
+  <g transform="translate(150 56) scale(0.5625)">
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1c1b18"/><stop offset="1" stop-color="#070707"/></linearGradient></defs>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#bg)"/>
+  <g fill="#c9a24a">
+    <rect x="80" y="202" width="34" height="108" rx="17"/>
+    <rect x="136" y="162" width="34" height="188" rx="17"/>
+    <rect x="342" y="162" width="34" height="188" rx="17"/>
+    <rect x="398" y="202" width="34" height="108" rx="17"/>
+  </g>
+  <rect x="214" y="84" width="84" height="176" rx="42" fill="#e8e4da"/>
+  <path d="M172 214v14a84 84 0 0 0 168 0v-14" fill="none" stroke="#e8e4da" stroke-width="24" stroke-linecap="round"/>
+  <path d="M256 312v86" stroke="#e8e4da" stroke-width="24" stroke-linecap="round"/>
+  <path d="M204 402h104" stroke="#e8e4da" stroke-width="24" stroke-linecap="round"/>
+</g>
+  <text x="500" y="212" font-family="Cormorant Garamond" font-weight="300" font-size="150" fill="#e8e4da" letter-spacing="4">VivaVox</text>
+  <line x1="504" y1="240" x2="584" y2="240" stroke="#c9a24a" stroke-width="2"/>
+  <text x="504" y="292" font-family="Cormorant Garamond" font-style="italic" font-weight="400" font-size="42" fill="#99958c">A simple audio recorder with an HTTP API</text>
+  <text x="505" y="340" font-family="JetBrains Mono, DejaVu Sans Mono" font-size="19" fill="#c9a24a" letter-spacing="5">FREE AND OPEN SOURCE · FROM SOLA FIDE</text>
+</svg>

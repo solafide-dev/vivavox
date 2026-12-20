@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/banner.png" alt="VivaVox: a simple audio recorder with an HTTP API" width="800">
+</p>
+
 # VivaVox
 
 VivaVox is a small, free audio recorder from [Sola Fide](https://solafide.dev). It records from an audio input, saves the recording as WAV, FLAC or MP3, and hosts an HTTP API and a small web page, so a person or another program can start and stop recordings. It runs on Windows, macOS and Linux, either as a desktop app with a window and tray icon, or headless from the command line.
@@ -17,6 +21,18 @@ The name comes from Luther's *viva vox evangelii*, "the living voice of the gosp
 - Keep its settings in one TOML file, which the web page and the API can both change.
 - Call a webhook when a recording finishes.
 - Require an API token, if one is set.
+
+## Screenshots
+
+The web page, which is the same in the desktop app and in a browser when VivaVox runs headless.
+
+| Idle | Recording |
+| --- | --- |
+| ![The VivaVox web page while idle, with the input device, earlier recordings and settings](docs/images/screenshot-idle.png) | ![The VivaVox web page while recording, showing the elapsed time and the live level meter](docs/images/screenshot-recording.png) |
+
+The settings editor in the web page. The same settings can be changed in `config.toml` or through the API.
+
+![The settings editor in the VivaVox web page](docs/images/screenshot-settings.png)
 
 ## Download
 
