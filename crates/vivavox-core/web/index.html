@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VivaVox</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>VivaVox</h1>
+  <span id="version" class="muted"></span>
+</header>
+
+<section id="token-box" hidden>
+  <label>API token <input id="token" type="password" autocomplete="off"></label>
+  <button id="token-save">Use token</button>
+</section>
+
+<main>
+  <section class="card">
+    <div class="row">
+      <span id="state" class="state idle">idle</span>
+      <span id="elapsed" class="elapsed">0:00</span>
+    </div>
+    <div class="meter"><div id="meter-fill"></div></div>
+    <p id="file" class="muted"></p>
+    <div class="row">
+      <button id="start" class="primary">Start recording</button>
+      <button id="stop">Stop</button>
+    </div>
+    <p id="message" class="message"></p>
+  </section>
+
+  <section class="card">
+    <h2>Input</h2>
+    <label>Device
+      <select id="device"></select>
+    </label>
+    <button id="device-refresh">Refresh devices</button>
+  </section>
+
+  <section class="card">
+    <h2>Recordings</h2>
+    <ul id="recordings"></ul>
+  </section>
+
+  <section class="card">
+    <h2>Settings</h2>
+    <form id="config-form">
+      <label>Channels
+        <select name="channels"><option value="1">1 (mono)</option><option value="2">2 (stereo)</option></select>
+      </label>
+      <label>Sample rate (Hz)
+        <select name="sample_rate"><option>22050</option><option>32000</option><option>44100</option><option>48000</option><option>96000</option></select>
+      </label>
+      <label>Format
+        <select name="format"><option value="wav">WAV</option><option value="flac">FLAC</option><option value="mp3">MP3</option></select>
+      </label>
+      <label>MP3 bit rate (kbit/s) <input name="mp3_bitrate_kbps" type="number"></label>
+      <label>Output folder <input name="output_dir" type="text"></label>
+      <label>File name pattern <input name="filename_pattern" type="text"></label>
+      <label>Maximum length (minutes, 0 = no limit) <input name="max_minutes" type="number"></label>
+      <label>Free space needed to start (MB) <input name="min_free_mb" type="number"></label>
+      <label>Listen address (restart to apply) <input name="bind" type="text"></label>
+      <label>API token (empty = none) <input name="token" type="text" autocomplete="off"></label>
+      <label>Webhook URL when a recording finishes <input name="webhook_url" type="text"></label>
+      <label>ffmpeg path (empty = automatic) <input name="ffmpeg_path" type="text"></label>
+      <button type="submit" class="primary">Save settings</button>
+      <p id="config-path" class="muted"></p>
+    </form>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

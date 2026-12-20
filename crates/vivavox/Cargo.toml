@@ -1,0 +1,17 @@
+[package]
+name = "vivavox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vivavox"
+path = "src/main.rs"
+
+[dependencies]
+vivavox-core = { path = "../vivavox-core" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["full"] }
+toml = "0.9"
+tracing = "0.1"

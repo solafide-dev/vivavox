@@ -1,0 +1,5 @@
+/target
+crates/vivavox-app/binaries/vivavox-ffmpeg-*
+crates/vivavox-app/gen/
+third_party/FFMPEG-*
+/dist

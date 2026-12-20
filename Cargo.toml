@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["crates/vivavox-core", "crates/vivavox", "crates/vivavox-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/solafide-dev/vivavox"
+
+[profile.release]
+strip = true
+lto = "thin"

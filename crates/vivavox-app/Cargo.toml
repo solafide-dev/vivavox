@@ -1,0 +1,24 @@
+[package]
+name = "vivavox-app"
+description = "VivaVox desktop app (Tauri window and tray around the same recorder and web page)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "vivavox_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "vivavox-app"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tokio = { version = "1", features = ["full"] }
+anyhow = "1"
+vivavox-core = { path = "../vivavox-core" }

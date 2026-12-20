@@ -1,0 +1,704 @@
+//! The recorder: owns the current recording, talks to an AudioSource and to ffmpeg.
+
+use crate::config::{Config, Format};
+use crate::source::{peak, AudioSource, CaptureEvent, CaptureSpec, DeviceInfo, LevelMeter};
+use anyhow::{anyhow, bail, Context, Result};
+use serde::Serialize;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+use tokio::sync::broadcast;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Why a recording ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    Requested,
+    MaxLength,
+    Error,
+    Shutdown,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FinishedRecording {
+    pub path: PathBuf,
+    pub name: String,
+    pub format: Format,
+    pub started_at: String,
+    pub finished_at: String,
+    pub duration_seconds: f64,
+    pub size_bytes: u64,
+    pub reason: StopReason,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Status {
+    pub state: &'static str,
+    pub recording: bool,
+    pub file: Option<PathBuf>,
+    pub started_at: Option<String>,
+    pub elapsed_seconds: f64,
+    pub level: f32,
+    pub device: String,
+    pub format: Format,
+    pub source: &'static str,
+    pub version: &'static str,
+    pub last_recording: Option<FinishedRecording>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RecordingEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub size_bytes: u64,
+    pub modified: String,
+    /// True for a file left behind by a crash that could not be recovered yet.
+    pub partial: bool,
+}
+
+/// Something worth telling listeners on the /events websocket.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    State { status: Status },
+    Level { level: f32 },
+    Finished { recording: FinishedRecording },
+}
+
+struct Active {
+    final_path: PathBuf,
+    part_path: PathBuf,
+    format: Format,
+    started_wall: chrono::DateTime<chrono::Local>,
+    started: Instant,
+    stop_tx: std::sync::mpsc::Sender<()>,
+    done_rx: tokio::sync::oneshot::Receiver<FinishedRecording>,
+}
+
+struct Inner {
+    config: Config,
+    active: Option<Active>,
+    last_recording: Option<FinishedRecording>,
+    last_error: Option<String>,
+}
+
+pub struct Recorder {
+    inner: Mutex<Inner>,
+    op: tokio::sync::Mutex<()>,
+    source: Arc<dyn AudioSource>,
+    config_path: PathBuf,
+    level: LevelMeter,
+    events: broadcast::Sender<Event>,
+    /// Overrides max_minutes, for tests.
+    max_override: Mutex<Option<Duration>>,
+}
+
+impl Recorder {
+    pub fn new(config: Config, config_path: PathBuf, source: Arc<dyn AudioSource>) -> Arc<Self> {
+        let (events, _) = broadcast::channel(64);
+        Arc::new(Self {
+            inner: Mutex::new(Inner {
+                config,
+                active: None,
+                last_recording: None,
+                last_error: None,
+            }),
+            op: tokio::sync::Mutex::new(()),
+            source,
+            config_path,
+            level: LevelMeter::default(),
+            events,
+            max_override: Mutex::new(None),
+        })
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+
+    pub fn config(&self) -> Config {
+        self.inner.lock().unwrap().config.clone()
+    }
+
+    pub fn config_path(&self) -> &Path {
+        &self.config_path
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.inner.lock().unwrap().active.is_some()
+    }
+
+    #[doc(hidden)]
+    pub fn set_max_override(&self, d: Option<Duration>) {
+        *self.max_override.lock().unwrap() = d;
+    }
+
+    /// Validates, saves and applies a new config. Refused while recording if it
+    /// would change how the current recording is captured; other fields apply.
+    pub fn set_config(&self, new: Config) -> Result<Config> {
+        new.validate().map_err(|e| anyhow!(e.join("; ")))?;
+        let mut inner = self.inner.lock().unwrap();
+        crate::config::save(&self.config_path, &new)?;
+        inner.config = new.clone();
+        Ok(new)
+    }
+
+    pub fn devices(&self) -> Result<Vec<DeviceInfo>> {
+        self.source.list_devices()
+    }
+
+    pub fn status(&self) -> Status {
+        let inner = self.inner.lock().unwrap();
+        let (state, file, started_at, elapsed) = match &inner.active {
+            Some(a) => (
+                "recording",
+                Some(a.final_path.clone()),
+                Some(a.started_wall.to_rfc3339()),
+                a.started.elapsed().as_secs_f64(),
+            ),
+            None => ("idle", None, None, 0.0),
+        };
+        Status {
+            state,
+            recording: inner.active.is_some(),
+            file,
+            started_at,
+            elapsed_seconds: (elapsed * 10.0).round() / 10.0,
+            level: if inner.active.is_some() {
+                self.level.get()
+            } else {
+                0.0
+            },
+            device: inner.config.device.clone(),
+            format: inner.config.format,
+            source: self.source.kind(),
+            version: VERSION,
+            last_recording: inner.last_recording.clone(),
+            last_error: inner.last_error.clone(),
+        }
+    }
+
+    fn emit_state(&self) {
+        let _ = self.events.send(Event::State {
+            status: self.status(),
+        });
+    }
+
+    /// Starts recording. If already recording, does nothing and returns the status.
+    /// Returns (status, started_now).
+    pub async fn start(self: &Arc<Self>) -> Result<(Status, bool)> {
+        let _guard = self.op.lock().await;
+        {
+            let inner = self.inner.lock().unwrap();
+            if inner.active.is_some() {
+                drop(inner);
+                return Ok((self.status(), false));
+            }
+        }
+        let cfg = self.config();
+        let me = self.clone();
+        let result = tokio::task::spawn_blocking(move || me.begin(&cfg)).await?;
+        match result {
+            Ok(active) => {
+                self.inner.lock().unwrap().active = Some(active);
+                self.inner.lock().unwrap().last_error = None;
+                self.emit_state();
+                Ok((self.status(), true))
+            }
+            Err(e) => {
+                self.inner.lock().unwrap().last_error = Some(format!("{e:#}"));
+                self.emit_state();
+                Err(e)
+            }
+        }
+    }
+
+    fn begin(self: &Arc<Self>, cfg: &Config) -> Result<Active> {
+        std::fs::create_dir_all(&cfg.output_dir)
+            .with_context(|| format!("creating output folder {}", cfg.output_dir.display()))?;
+        let free = fs4::available_space(&cfg.output_dir)
+            .with_context(|| format!("checking free space on {}", cfg.output_dir.display()))?;
+        let need = cfg.min_free_mb * 1024 * 1024;
+        if free < need {
+            bail!(
+                "not enough free space in {}: {:.0} MB free, {} MB required",
+                cfg.output_dir.display(),
+                free as f64 / 1_048_576.0,
+                cfg.min_free_mb
+            );
+        }
+        let ffmpeg = find_ffmpeg(&cfg.ffmpeg_path)?;
+
+        let now = chrono::Local::now();
+        let stem = cfg.render_filename(now);
+        let ext = cfg.format.extension();
+        let mut final_path = cfg.output_dir.join(format!("{stem}.{ext}"));
+        let mut n = 2;
+        while final_path.exists() || part_path_for(&final_path).exists() {
+            final_path = cfg.output_dir.join(format!("{stem}-{n}.{ext}"));
+            n += 1;
+        }
+        let part_path = part_path_for(&final_path);
+
+        let capture = self.source.start(&CaptureSpec {
+            device: cfg.device.clone(),
+            channels: cfg.channels,
+            sample_rate: cfg.sample_rate,
+        })?;
+
+        let mut cmd = Command::new(&ffmpeg);
+        cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
+            .args([
+                "-f",
+                "f32le",
+                "-ar",
+                &cfg.sample_rate.to_string(),
+                "-ac",
+                &cfg.channels.to_string(),
+                "-i",
+                "pipe:0",
+            ]);
+        match cfg.format {
+            Format::Wav => {
+                cmd.args(["-c:a", "pcm_s16le"]);
+            }
+            Format::Flac => {
+                cmd.args(["-c:a", "flac"]);
+            }
+            Format::Mp3 => {
+                cmd.args([
+                    "-c:a",
+                    "libmp3lame",
+                    "-b:a",
+                    &format!("{}k", cfg.mp3_bitrate_kbps),
+                ]);
+            }
+        }
+        cmd.arg(&part_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("starting ffmpeg at {}", ffmpeg.display()))?;
+        let mut stdin = child.stdin.take().unwrap();
+        // Give ffmpeg a moment to fail fast (bad encoder, unwritable path).
+        std::thread::sleep(Duration::from_millis(150));
+        if let Ok(Some(status)) = child.try_wait() {
+            let err = read_stderr(&mut child);
+            bail!("ffmpeg exited at once ({status}): {err}");
+        }
+
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<FinishedRecording>();
+        let level = self.level.clone();
+        let events = self.events.clone();
+        let format = cfg.format;
+        let (fp, pp) = (final_path.clone(), part_path.clone());
+        let started = Instant::now();
+
+        std::thread::spawn(move || {
+            let mut error: Option<String> = None;
+            let mut last_level = Instant::now();
+            loop {
+                if stop_rx.try_recv().is_ok() {
+                    break;
+                }
+                match capture.rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok(CaptureEvent::Samples(s)) => {
+                        let p = peak(&s);
+                        // decay slowly so the meter is readable
+                        level.set(p.max(level.get() * 0.8));
+                        let mut bytes = Vec::with_capacity(s.len() * 4);
+                        for v in &s {
+                            bytes.extend_from_slice(&v.to_le_bytes());
+                        }
+                        if let Err(e) = stdin.write_all(&bytes) {
+                            error = Some(format!("writing to ffmpeg failed: {e}"));
+                            break;
+                        }
+                    }
+                    Ok(CaptureEvent::Error(e)) => {
+                        error = Some(format!("audio device error: {e}"));
+                        break;
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+                if last_level.elapsed() >= Duration::from_millis(100) {
+                    let _ = events.send(Event::Level { level: level.get() });
+                    last_level = Instant::now();
+                }
+            }
+            drop(capture); // stops capture
+            drop(stdin); // lets ffmpeg finish the file
+            let status = child.wait();
+            let stderr = read_stderr(&mut child);
+            if error.is_none() {
+                match status {
+                    Ok(s) if s.success() => {}
+                    Ok(s) => error = Some(format!("ffmpeg exited with {s}: {stderr}")),
+                    Err(e) => error = Some(format!("waiting for ffmpeg failed: {e}")),
+                }
+            }
+            let path = match std::fs::rename(&pp, &fp) {
+                Ok(()) => fp.clone(),
+                Err(e) => {
+                    error.get_or_insert(format!("renaming {} failed: {e}", pp.display()));
+                    pp.clone()
+                }
+            };
+            let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let finished = FinishedRecording {
+                name: path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                path,
+                format,
+                started_at: String::new(),
+                finished_at: chrono::Local::now().to_rfc3339(),
+                duration_seconds: (started.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+                size_bytes,
+                reason: if error.is_some() {
+                    StopReason::Error
+                } else {
+                    StopReason::Requested
+                },
+                error,
+            };
+            level.set(0.0);
+            let _ = done_tx.send(finished);
+        });
+
+        // Watch for the maximum length and for capture errors.
+        let max = self
+            .max_override
+            .lock()
+            .unwrap()
+            .unwrap_or_else(|| Duration::from_secs(cfg.max_minutes as u64 * 60));
+        let limited = self.max_override.lock().unwrap().is_some() || cfg.max_minutes > 0;
+        let me = self.clone();
+        tokio::spawn(async move {
+            if limited {
+                tokio::time::sleep(max).await;
+                if me.is_recording() && me.started_instant().map(|s| s == started).unwrap_or(false)
+                {
+                    if let Err(e) = me.stop_with(StopReason::MaxLength).await {
+                        tracing::warn!("automatic stop failed: {e:#}");
+                    }
+                }
+            }
+        });
+
+        Ok(Active {
+            final_path,
+            part_path,
+            format,
+            started_wall: now,
+            started,
+            stop_tx,
+            done_rx,
+        })
+    }
+
+    fn started_instant(&self) -> Option<Instant> {
+        self.inner
+            .lock()
+            .unwrap()
+            .active
+            .as_ref()
+            .map(|a| a.started)
+    }
+
+    /// Stops recording. If idle, does nothing. Returns (status, finished recording if one ended).
+    pub async fn stop(self: &Arc<Self>) -> Result<(Status, Option<FinishedRecording>)> {
+        self.stop_with(StopReason::Requested).await
+    }
+
+    pub async fn stop_with(
+        self: &Arc<Self>,
+        reason: StopReason,
+    ) -> Result<(Status, Option<FinishedRecording>)> {
+        let _guard = self.op.lock().await;
+        let active = self.inner.lock().unwrap().active.take();
+        let Some(a) = active else {
+            return Ok((self.status(), None));
+        };
+        let _ = a.stop_tx.send(());
+        let mut fin = match a.done_rx.await {
+            Ok(f) => f,
+            Err(_) => bail!("the recording thread ended without a result"),
+        };
+        fin.started_at = a.started_wall.to_rfc3339();
+        if fin.reason != StopReason::Error {
+            fin.reason = reason;
+        }
+        let _ = a.format;
+        let _ = &a.part_path;
+        {
+            let mut inner = self.inner.lock().unwrap();
+            inner.last_recording = Some(fin.clone());
+            inner.last_error = fin.error.clone();
+        }
+        let _ = self.events.send(Event::Finished {
+            recording: fin.clone(),
+        });
+        self.emit_state();
+        let webhook = self.config().webhook_url;
+        if !webhook.is_empty() {
+            let body = fin.clone();
+            tokio::spawn(async move {
+                let client = reqwest::Client::builder()
+                    .timeout(Duration::from_secs(15))
+                    .build();
+                if let Ok(c) = client {
+                    match c
+                        .post(&webhook)
+                        .json(
+                            &serde_json::json!({"event": "recording_finished", "recording": body}),
+                        )
+                        .send()
+                        .await
+                    {
+                        Ok(r) => tracing::info!("webhook {webhook} answered {}", r.status()),
+                        Err(e) => tracing::warn!("webhook {webhook} failed: {e}"),
+                    }
+                }
+            });
+        }
+        Ok((self.status(), Some(fin)))
+    }
+
+    pub fn recordings(&self) -> Result<Vec<RecordingEntry>> {
+        let dir = self.config().output_dir;
+        let mut out = Vec::new();
+        if !dir.exists() {
+            return Ok(out);
+        }
+        for e in std::fs::read_dir(&dir)? {
+            let e = e?;
+            let path = e.path();
+            let name = e.file_name().to_string_lossy().to_string();
+            let ext = path
+                .extension()
+                .and_then(|x| x.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !["wav", "flac", "mp3"].contains(&ext.as_str()) || !path.is_file() {
+                continue;
+            }
+            let md = e.metadata()?;
+            let modified: chrono::DateTime<chrono::Local> =
+                md.modified().unwrap_or(SystemTime::UNIX_EPOCH).into();
+            out.push(RecordingEntry {
+                partial: name.contains(".part."),
+                name,
+                path,
+                size_bytes: md.len(),
+                modified: modified.to_rfc3339(),
+            });
+        }
+        out.sort_by(|a, b| b.modified.cmp(&a.modified));
+        Ok(out)
+    }
+
+    /// Finds files left as .part by a crash or power loss and makes them usable again.
+    pub fn recover_partials(&self) -> Vec<PathBuf> {
+        let dir = self.config().output_dir;
+        let mut recovered = Vec::new();
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return recovered;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().to_string();
+            let Some(idx) = name.rfind(".part.") else {
+                continue;
+            };
+            let ext = &name[idx + 6..];
+            if !["wav", "flac", "mp3"].contains(&ext) {
+                continue;
+            }
+            if ext == "wav" {
+                if let Err(err) = repair_wav(&p) {
+                    tracing::warn!("could not repair {}: {err:#}", p.display());
+                    continue;
+                }
+            }
+            let target_base = format!("{}{}", &name[..idx], &name[idx + 5..]);
+            let mut target = dir.join(&target_base);
+            let mut n = 2;
+            while target.exists() {
+                let stem = target_base.trim_end_matches(&format!(".{ext}"));
+                target = dir.join(format!("{stem}-recovered-{n}.{ext}"));
+                n += 1;
+            }
+            match std::fs::rename(&p, &target) {
+                Ok(()) => {
+                    tracing::info!("recovered {} as {}", p.display(), target.display());
+                    recovered.push(target);
+                }
+                Err(err) => tracing::warn!("could not rename {}: {err}", p.display()),
+            }
+        }
+        recovered
+    }
+}
+
+fn read_stderr(child: &mut Child) -> String {
+    use std::io::Read;
+    let mut s = String::new();
+    if let Some(mut e) = child.stderr.take() {
+        let _ = e.read_to_string(&mut s);
+    }
+    s.trim().to_string()
+}
+
+/// "x/2026-12-20.wav" -> "x/2026-12-20.part.wav"
+pub fn part_path_for(final_path: &Path) -> PathBuf {
+    let ext = final_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("wav");
+    let stem = final_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("recording");
+    final_path.with_file_name(format!("{stem}.part.{ext}"))
+}
+
+/// Fixes the RIFF and data chunk sizes of a WAV file from its actual length.
+pub fn repair_wav(path: &Path) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)?;
+    let len = f.metadata()?.len();
+    if len < 44 {
+        bail!("too short to be a WAV file");
+    }
+    let mut head = vec![0u8; len.min(4096) as usize];
+    f.read_exact(&mut head)?;
+    if &head[0..4] != b"RIFF" || &head[8..12] != b"WAVE" {
+        bail!("not a RIFF/WAVE file");
+    }
+    let mut pos = 12usize;
+    let mut data_size_pos = None;
+    while pos + 8 <= head.len() {
+        let id = &head[pos..pos + 4];
+        let size = u32::from_le_bytes(head[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        if id == b"data" {
+            data_size_pos = Some(pos + 4);
+            break;
+        }
+        pos += 8 + size + (size & 1);
+    }
+    let Some(dsp) = data_size_pos else {
+        bail!("no data chunk found")
+    };
+    let data_len = (len - (dsp as u64 + 4)).min(u32::MAX as u64) as u32;
+    let riff_len = (len - 8).min(u32::MAX as u64) as u32;
+    f.seek(SeekFrom::Start(4))?;
+    f.write_all(&riff_len.to_le_bytes())?;
+    f.seek(SeekFrom::Start(dsp as u64))?;
+    f.write_all(&data_len.to_le_bytes())?;
+    f.flush()?;
+    Ok(())
+}
+
+/// Finds ffmpeg: the configured path, then beside this program, then on PATH.
+pub fn find_ffmpeg(configured: &str) -> Result<PathBuf> {
+    let exe_name = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    if !configured.is_empty() {
+        let p = PathBuf::from(configured);
+        if p.is_file() {
+            return Ok(p);
+        }
+        bail!("ffmpeg_path {configured:?} is not a file");
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+        if let Some(dir) = exe.parent() {
+            // Beside the program: a plain `ffmpeg`, or the copy bundled with the
+            // desktop app, named `vivavox-ffmpeg` so a Linux package does not
+            // overwrite the system's /usr/bin/ffmpeg.
+            let bundled = if cfg!(windows) {
+                "vivavox-ffmpeg.exe"
+            } else {
+                "vivavox-ffmpeg"
+            };
+            for name in [exe_name, bundled] {
+                let p = dir.join(name);
+                if p.is_file() {
+                    return Ok(p);
+                }
+            }
+        }
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let p = dir.join(exe_name);
+            if p.is_file() {
+                return Ok(p);
+            }
+        }
+    }
+    bail!("ffmpeg not found: set ffmpeg_path in the config, put ffmpeg beside vivavox, or install it on PATH")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn part_names() {
+        assert_eq!(
+            part_path_for(Path::new("/a/b.wav")),
+            PathBuf::from("/a/b.part.wav")
+        );
+    }
+
+    #[test]
+    fn wav_repair_fixes_sizes() {
+        let dir = std::env::temp_dir().join(format!("vivavox-wav-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("x.wav");
+        let mut v = Vec::new();
+        v.extend_from_slice(b"RIFF");
+        v.extend_from_slice(&0u32.to_le_bytes());
+        v.extend_from_slice(b"WAVE");
+        v.extend_from_slice(b"fmt ");
+        v.extend_from_slice(&16u32.to_le_bytes());
+        v.extend_from_slice(&[1, 0, 1, 0, 0x80, 0x3e, 0, 0, 0, 0x7d, 0, 0, 2, 0, 16, 0]);
+        v.extend_from_slice(b"data");
+        v.extend_from_slice(&0u32.to_le_bytes());
+        v.extend_from_slice(&[0u8; 1000]);
+        std::fs::write(&p, &v).unwrap();
+        repair_wav(&p).unwrap();
+        let r = std::fs::read(&p).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(r[4..8].try_into().unwrap()) as usize,
+            r.len() - 8
+        );
+        assert_eq!(u32::from_le_bytes(r[40..44].try_into().unwrap()), 1000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

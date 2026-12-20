@@ -1,0 +1,33 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "VivaVox",
+  "version": "0.1.0",
+  "identifier": "dev.solafide.vivavox",
+  "build": {
+    "frontendDist": "../vivavox-core/web"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "externalBin": ["binaries/vivavox-ffmpeg"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "shortDescription": "Simple audio recorder with an HTTP API",
+    "longDescription": "VivaVox is a free, cross-platform audio recorder from Sola Fide. It records from an audio input and hosts an HTTP API and web page, so other software such as FreeShow can start and stop recordings.",
+    "publisher": "Sola Fide",
+    "category": "Utility",
+    "license": "MIT",
+    "copyright": "Copyright (c) 2026 the Sola Fide contributors"
+  }
+}
