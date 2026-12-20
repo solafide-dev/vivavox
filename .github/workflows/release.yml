@@ -85,6 +85,7 @@ jobs:
           # desktop app also needs the bundled ffmpeg for the runner's target.
           host="$(rustc -vV | sed -n 's/^host: //p')"
           if [ "$host" != "${{ matrix.target }}" ]; then scripts/fetch-ffmpeg.sh "$host"; fi
+          if [ "$host" != "${{ matrix.target }}" ]; then scripts/bundle-cli.sh "$host"; fi
           cargo test --workspace
 
       - name: Bundle the command-line program into the installers
