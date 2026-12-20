@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Adds the install folder to the current user's PATH, so vivavox works in a terminal. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="VivaVoxPath" Guid="6f1d2c3e-8a4b-4d5f-9e07-2b3c4d5e6f70" Win64="yes">
+        <RegistryValue Root="HKCU" Key="Software\Sola Fide\VivaVox" Name="PathAdded" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="VivaVoxPathEnv" Name="PATH" Value="[INSTALLDIR]" Permanent="no" Part="last" Action="set" System="no" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

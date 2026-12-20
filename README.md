@@ -36,33 +36,42 @@ The settings editor in the web page. The same settings can be changed in `config
 
 ## Download
 
-Downloads are on the [Releases page](https://github.com/solafide-dev/vivavox/releases). Every download includes ffmpeg, so there is nothing else to install.
+Downloads are on the [Releases page](https://github.com/solafide-dev/vivavox/releases). There is one installer per system, and it installs everything: the desktop app (window and tray icon), the command-line program for running headless, and ffmpeg. You do not choose between versions, and there is nothing else to install.
 
-| System | Desktop app | Headless / command line |
-| --- | --- | --- |
-| Windows | `.msi` or `-setup.exe` | `vivavox-<version>-windows-x64-headless.zip` |
-| macOS, Apple silicon | `..._aarch64.dmg` | `vivavox-<version>-macos-apple-silicon-headless.tar.gz` |
-| macOS, Intel | `..._x64.dmg` | `vivavox-<version>-macos-intel-headless.tar.gz` |
-| Linux | `.AppImage` or `.deb` | `vivavox-<version>-linux-x64-headless.tar.gz` |
+| System | Download |
+| --- | --- |
+| Windows | `.msi` or `-setup.exe` |
+| macOS, Apple silicon | `..._aarch64.dmg` |
+| macOS, Intel | `..._x64.dmg` |
+| Linux | `.deb`, `.AppImage` or `.rpm` |
 
 The builds are not code-signed yet, so the system may warn you the first time:
 
 - **Windows:** SmartScreen may say "Windows protected your PC". Choose **More info**, then **Run anyway**.
 - **macOS:** if Gatekeeper says the app cannot be opened because it is from an unidentified developer, right-click (or Control-click) the app and choose **Open**, then **Open** again. Or open **System Settings > Privacy & Security** and choose **Open Anyway**.
 
-On Linux, make the AppImage executable first (`chmod +x VivaVox*.AppImage`). The desktop app needs WebKitGTK 4.1, which most desktops already have; the `.deb` installs it if needed.
+On Linux, install the `.deb` with `sudo apt install ./VivaVox_*.deb` (or the `.rpm` with your package manager). For the AppImage, make it executable first (`chmod +x VivaVox*.AppImage`). The desktop app needs WebKitGTK 4.1, which most desktops already have; the `.deb` and `.rpm` install it if needed.
 
 ## Run
 
-**Desktop app.** Open VivaVox. It shows the web page in a window and puts an icon in the tray (menu bar on macOS) with Open, Start recording, Stop recording and Quit. Closing the window hides it; recording carries on. Quit from the tray.
+**Desktop app.** Open VivaVox. It lives in the system tray (menu bar on macOS), with Open VivaVox, Start recording, Stop recording and Quit, and shows the web page in a window. Closing the window hides it to the tray; recording and the API carry on. Quit from the tray.
 
-**Headless.** Run:
+**Headless.** The same install includes the command-line program `vivavox`, which runs the recorder, the API and the web page without a window or tray. Use it on a machine with no desktop, from a service, or over SSH.
+
+| System | Where the command-line program is |
+| --- | --- |
+| Windows | `vivavox.exe` in the install folder (`%LOCALAPPDATA%\VivaVox` by default). The installer adds that folder to your PATH, so `vivavox` works in a new terminal. The desktop app is `vivavox-app.exe` in the same folder. |
+| macOS | `/Applications/VivaVox.app/Contents/MacOS/vivavox`. To call it as `vivavox`, add an optional link: `sudo ln -s /Applications/VivaVox.app/Contents/MacOS/vivavox /usr/local/bin/vivavox`. |
+| Linux, `.deb` or `.rpm` | `/usr/bin/vivavox`. The desktop app is `/usr/bin/vivavox-app`. |
+| Linux, AppImage | Inside the AppImage, beside the app. Run the AppImage itself with `--headless`, or extract it with `./VivaVox*.AppImage --appimage-extract` and run `squashfs-root/usr/bin/vivavox`. |
 
 ```
 vivavox --headless
 ```
 
 It prints the address it listens on, `http://127.0.0.1:5111/` by default. Open that address in a browser for the same page the desktop app shows, or use the API.
+
+The desktop app also runs headless by itself when it is started with `--headless`, or on Linux when there is no display (`DISPLAY` and `WAYLAND_DISPLAY` both unset), so it does not fail on a machine without a desktop.
 
 Other commands:
 
@@ -175,8 +184,8 @@ You need Rust (stable) and, for the desktop app, the [Tauri prerequisites](https
 ```
 git clone https://github.com/solafide-dev/vivavox
 cd vivavox
-cargo build --release -p vivavox                        # headless program: target/release/vivavox
 scripts/fetch-ffmpeg.sh x86_64-unknown-linux-gnu        # the bundled ffmpeg, for your target
+scripts/bundle-cli.sh x86_64-unknown-linux-gnu          # the command-line program the installers carry
 cargo tauri build                                      # desktop app and installers
 ```
 

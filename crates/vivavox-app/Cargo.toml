@@ -22,3 +22,7 @@ tauri = { version = "2", features = ["tray-icon"] }
 tokio = { version = "1", features = ["full"] }
 anyhow = "1"
 vivavox-core = { path = "../vivavox-core" }
+vivavox = { path = "../vivavox" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_Console"] }

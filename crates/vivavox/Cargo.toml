@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "vivavox"
+path = "src/lib.rs"
+
 [[bin]]
 name = "vivavox"
 path = "src/main.rs"

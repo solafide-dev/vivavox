@@ -70,6 +70,10 @@ jobs:
         shell: bash
         run: scripts/fetch-ffmpeg.sh ${{ matrix.target }}
 
+      - name: Build the command-line program the desktop app bundles
+        shell: bash
+        run: scripts/bundle-cli.sh ${{ matrix.target }}
+
       - name: Test
         shell: bash
         run: |
@@ -83,12 +87,9 @@ jobs:
           if [ "$host" != "${{ matrix.target }}" ]; then scripts/fetch-ffmpeg.sh "$host"; fi
           cargo test --workspace
 
-      - name: Build the headless program
-        run: cargo build --release -p vivavox --target ${{ matrix.target }}
-
-      - name: Package the headless program with ffmpeg
+      - name: Bundle the command-line program into the installers
         shell: bash
-        run: scripts/package-headless.sh ${{ matrix.target }} ${{ steps.tag.outputs.tag }}
+        run: scripts/bundle-cli.sh ${{ matrix.target }}
 
       - uses: tauri-apps/tauri-action@v0
         env:
@@ -98,42 +99,51 @@ jobs:
           tagName: ${{ steps.tag.outputs.tag }}
           releaseName: "VivaVox ${{ steps.tag.outputs.tag }}"
           releaseBody: |
-            VivaVox is a small, free audio recorder from [Sola Fide](https://solafide.dev). It records from an audio input, saves WAV, FLAC or MP3, and hosts an HTTP API and a small web page, so a person or another program can start and stop recordings. It runs on Windows, macOS and Linux, as a desktop app with a window and tray icon, or headless from the command line.
+            VivaVox is a small, free audio recorder from [Sola Fide](https://solafide.dev). It records from an audio input, saves WAV, FLAC or MP3, and hosts an HTTP API and a small web page, so a person or another program can start and stop recordings. It runs on Windows, macOS and Linux. It normally lives in the system tray (menu bar on macOS) with a window, and the same install can run it headless, without a window, where there is no desktop.
 
             Its main purpose is a simple recorder that other software can drive. One example is [FreeShow](https://freeshow.app): a slide action can send a web request, so the first slide of a sermon can start the recording and the next item can stop it ([setup guide](https://github.com/solafide-dev/vivavox/blob/${{ steps.tag.outputs.tag }}/docs/freeshow.md)). VivaVox ships separately from [ChurchKit](https://github.com/solafide-dev/church-kit) and can be used alongside it.
 
-            This is the first release, marked as a pre-release.
+            This is a pre-release.
 
             ## Downloads
 
-            Every download includes ffmpeg, so there is nothing else to install.
+            There is **one installer per system**, and it installs everything: the desktop app (window and tray icon), the command-line program for running headless, and ffmpeg. There is nothing else to install.
 
-            | System | Desktop app | Headless / command line |
-            | --- | --- | --- |
-            | Windows x64 | [VivaVox_${{ steps.tag.outputs.version }}_x64_en-US.msi](https://github.com/solafide-dev/vivavox/releases/download/${{ steps.tag.outputs.tag }}/VivaVox_${{ steps.tag.outputs.version }}_x64_en-US.msi) or [VivaVox_${{ steps.tag.outputs.version }}_x64-setup.exe](https://github.com/solafide-dev/vivavox/releases/download/${{ steps.tag.outputs.tag }}/VivaVox_${{ steps.tag.outputs.version }}_x64-setup.exe) | [vivavox-${{ steps.tag.outputs.tag }}-windows-x64-headless.zip](https://github.com/solafide-dev/vivavox/releases/download/${{ steps.tag.outputs.tag }}/vivavox-${{ steps.tag.outputs.tag }}-windows-x64-headless.zip) |
-            | macOS, Apple silicon | [VivaVox_${{ steps.tag.outputs.version }}_aarch64.dmg](https://github.com/solafide-dev/vivavox/releases/download/${{ steps.tag.outputs.tag }}/VivaVox_${{ steps.tag.outputs.version }}_aarch64.dmg) | [vivavox-${{ steps.tag.outputs.tag }}-macos-apple-silicon-headless.tar.gz](https://github.com/solafide-dev/vivavox/releases/download/${{ steps.tag.outputs.tag }}/vivavox-${{ steps.tag.outputs.tag }}-macos-apple-silicon-headless.tar.gz) |
-            | macOS, Intel | [VivaVox_${{ steps.tag.outputs.version }}_x64.dmg](https://github.com/solafide-dev/vivavox/releases/download/${{ steps.tag.outputs.tag }}/VivaVox_${{ steps.tag.outputs.version }}_x64.dmg) | [vivavox-${{ steps.tag.outputs.tag }}-macos-intel-headless.tar.gz](https://github.com/solafide-dev/vivavox/releases/download/${{ steps.tag.outputs.tag }}/vivavox-${{ steps.tag.outputs.tag }}-macos-intel-headless.tar.gz) |
-            | Linux x64 | [VivaVox_${{ steps.tag.outputs.version }}_amd64.AppImage](https://github.com/solafide-dev/vivavox/releases/download/${{ steps.tag.outputs.tag }}/VivaVox_${{ steps.tag.outputs.version }}_amd64.AppImage) or [VivaVox_${{ steps.tag.outputs.version }}_amd64.deb](https://github.com/solafide-dev/vivavox/releases/download/${{ steps.tag.outputs.tag }}/VivaVox_${{ steps.tag.outputs.version }}_amd64.deb) | [vivavox-${{ steps.tag.outputs.tag }}-linux-x64-headless.tar.gz](https://github.com/solafide-dev/vivavox/releases/download/${{ steps.tag.outputs.tag }}/vivavox-${{ steps.tag.outputs.tag }}-linux-x64-headless.tar.gz) |
+            | System | Download |
+            | --- | --- |
+            | Windows x64 | [VivaVox_${{ steps.tag.outputs.version }}_x64_en-US.msi](https://github.com/solafide-dev/vivavox/releases/download/${{ steps.tag.outputs.tag }}/VivaVox_${{ steps.tag.outputs.version }}_x64_en-US.msi) or [VivaVox_${{ steps.tag.outputs.version }}_x64-setup.exe](https://github.com/solafide-dev/vivavox/releases/download/${{ steps.tag.outputs.tag }}/VivaVox_${{ steps.tag.outputs.version }}_x64-setup.exe) |
+            | macOS, Apple silicon | [VivaVox_${{ steps.tag.outputs.version }}_aarch64.dmg](https://github.com/solafide-dev/vivavox/releases/download/${{ steps.tag.outputs.tag }}/VivaVox_${{ steps.tag.outputs.version }}_aarch64.dmg) |
+            | macOS, Intel | [VivaVox_${{ steps.tag.outputs.version }}_x64.dmg](https://github.com/solafide-dev/vivavox/releases/download/${{ steps.tag.outputs.tag }}/VivaVox_${{ steps.tag.outputs.version }}_x64.dmg) |
+            | Linux x64 | [VivaVox_${{ steps.tag.outputs.version }}_amd64.deb](https://github.com/solafide-dev/vivavox/releases/download/${{ steps.tag.outputs.tag }}/VivaVox_${{ steps.tag.outputs.version }}_amd64.deb), [VivaVox_${{ steps.tag.outputs.version }}_amd64.AppImage](https://github.com/solafide-dev/vivavox/releases/download/${{ steps.tag.outputs.tag }}/VivaVox_${{ steps.tag.outputs.version }}_amd64.AppImage) or [VivaVox-${{ steps.tag.outputs.version }}-1.x86_64.rpm](https://github.com/solafide-dev/vivavox/releases/download/${{ steps.tag.outputs.tag }}/VivaVox-${{ steps.tag.outputs.version }}-1.x86_64.rpm) |
 
-            The Linux `.rpm` and the macOS `.app.tar.gz` files are also attached; most people want the files in the table.
+            The macOS `.app.tar.gz` files are also attached; most people want the `.dmg`.
 
             ## Unsigned builds
 
             The builds are not code-signed yet, so the system may warn you the first time:
 
             - **Windows:** SmartScreen may say "Windows protected your PC". Choose **More info**, then **Run anyway**.
-            - **macOS:** if Gatekeeper says the app cannot be opened because it is from an unidentified developer, right-click (or Control-click) the app and choose **Open**, then **Open** again. Or open **System Settings > Privacy & Security** and choose **Open Anyway**. The headless `vivavox` program may need the same the first time it runs.
+            - **macOS:** if Gatekeeper says the app cannot be opened because it is from an unidentified developer, right-click (or Control-click) the app and choose **Open**, then **Open** again. Or open **System Settings > Privacy & Security** and choose **Open Anyway**.
 
             On Linux, make the AppImage executable first (`chmod +x VivaVox_${{ steps.tag.outputs.version }}_amd64.AppImage`).
 
-            ## Getting started
+            ## Running it
 
-            Open the desktop app, or run `vivavox --headless` and open `http://127.0.0.1:5111/` in a browser. The [README](https://github.com/solafide-dev/vivavox/blob/${{ steps.tag.outputs.tag }}/README.md) covers the config file and the API.
+            **Desktop app.** Open VivaVox. It lives in the system tray (menu bar on macOS) with Open VivaVox, Start recording, Stop recording and Quit. Closing the window hides it to the tray; recording and the API carry on.
+
+            **Headless.** Use the command-line program that the same installer installs:
+
+            - Windows: `vivavox --headless` in a new terminal (the installer adds the install folder to your PATH).
+            - macOS: `/Applications/VivaVox.app/Contents/MacOS/vivavox --headless`.
+            - Linux `.deb` or `.rpm`: `vivavox --headless`.
+            - Linux AppImage: `./VivaVox_${{ steps.tag.outputs.version }}_amd64.AppImage --headless`.
+
+            On Linux, the desktop app also runs headless by itself when there is no display. Then open `http://127.0.0.1:5111/` in a browser. The [README](https://github.com/solafide-dev/vivavox/blob/${{ steps.tag.outputs.tag }}/README.md) covers the config file and the API.
 
             ## Known limits
 
             - This is an early release. Recording from a real audio input has not yet been tried on church hardware, including Windows audio interfaces; it has been run with a generated test tone and on build machines.
-            - The desktop app, its tray icon and the installers have not yet been opened by hand on Windows or macOS.
+            - The desktop app, its tray icon, closing the window to the tray, and the installers (including adding `vivavox` to PATH on Windows) have not yet been tried by hand on Windows or macOS.
             - Starting and stopping from FreeShow is described from FreeShow's documentation and has not yet been tried with FreeShow itself.
             - The API listens only on the same computer (`127.0.0.1:5111`) unless `bind` is changed. There is no login unless a `token` is set.
             - There is no voice cleanup or noise reduction yet.
@@ -144,9 +154,3 @@ jobs:
           releaseDraft: false
           prerelease: true
           args: ${{ matrix.tauri_args }}
-
-      - name: Upload the headless archive to the release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ steps.tag.outputs.tag }}" dist/*headless* --clobber --repo "$GITHUB_REPOSITORY"
