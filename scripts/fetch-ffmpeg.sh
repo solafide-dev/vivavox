@@ -22,7 +22,7 @@ btbn="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest"
 case "$target" in
   x86_64-pc-windows-msvc)
     curl -fsSL -o "$tmp/ff.zip" "$btbn/ffmpeg-n8.1-latest-win64-lgpl-8.1.zip"
-    unzip -q "$tmp/ff.zip" -d "$tmp"
+    if command -v unzip >/dev/null; then unzip -q "$tmp/ff.zip" -d "$tmp"; else 7z x -y -o"$tmp" "$tmp/ff.zip" >/dev/null; fi
     cp "$tmp"/*/bin/ffmpeg.exe "$out/vivavox-ffmpeg-$target.exe"
     cp "$tmp"/*/LICENSE.txt "$lic/FFMPEG-LICENSE-windows-linux.txt"
     ;;
@@ -40,7 +40,7 @@ case "$target" in
     want="$(curl -fsSL "https://ffmpeg.martin-riedl.de${path}ffmpeg.zip.sha256" | awk '{print $1}')"
     got="$( (sha256sum "$tmp/ff.zip" 2>/dev/null || shasum -a 256 "$tmp/ff.zip") | awk '{print $1}')"
     [ "$want" = "$got" ] || { echo "checksum mismatch for macOS ffmpeg" >&2; exit 1; }
-    unzip -q "$tmp/ff.zip" -d "$tmp"
+    if command -v unzip >/dev/null; then unzip -q "$tmp/ff.zip" -d "$tmp"; else 7z x -y -o"$tmp" "$tmp/ff.zip" >/dev/null; fi
     cp "$tmp/ffmpeg" "$out/vivavox-ffmpeg-$target"
     echo "macOS $arch build: https://ffmpeg.martin-riedl.de${path}ffmpeg.zip" > "$lic/FFMPEG-MACOS-BUILD.txt"
     ;;

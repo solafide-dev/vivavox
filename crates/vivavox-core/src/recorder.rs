@@ -247,12 +247,6 @@ impl Recorder {
         }
         let part_path = part_path_for(&final_path);
 
-        let capture = self.source.start(&CaptureSpec {
-            device: cfg.device.clone(),
-            channels: cfg.channels,
-            sample_rate: cfg.sample_rate,
-        })?;
-
         let mut cmd = Command::new(&ffmpeg);
         cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
             .args([
@@ -309,7 +303,29 @@ impl Recorder {
         let (fp, pp) = (final_path.clone(), part_path.clone());
         let started = Instant::now();
 
+        // The capture is opened on the writer thread and stays there, because on
+        // macOS a cpal stream cannot be moved to another thread.
+        let source = self.source.clone();
+        let spec = CaptureSpec {
+            device: cfg.device.clone(),
+            channels: cfg.channels,
+            sample_rate: cfg.sample_rate,
+        };
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<std::result::Result<(), String>>();
         std::thread::spawn(move || {
+            let capture = match source.start(&spec) {
+                Ok(c) => {
+                    let _ = ready_tx.send(Ok(()));
+                    c
+                }
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = std::fs::remove_file(&pp);
+                    let _ = ready_tx.send(Err(format!("{e:#}")));
+                    return;
+                }
+            };
             let mut error: Option<String> = None;
             let mut last_level = Instant::now();
             loop {
@@ -382,6 +398,12 @@ impl Recorder {
             level.set(0.0);
             let _ = done_tx.send(finished);
         });
+
+        match ready_rx.recv_timeout(Duration::from_secs(15)) {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => bail!("{e}"),
+            Err(_) => bail!("timed out opening the audio input"),
+        }
 
         // Watch for the maximum length and for capture errors.
         let max = self
