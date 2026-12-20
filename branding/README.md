@@ -1,8 +1,8 @@
 # VivaVox branding
 
-- `icon.svg`: the app icon master, hand-written SVG. A bone microphone on a near-black rounded square, with gold sound-wave bars on each side, in the colours of [solafide.dev](https://solafide.dev) (black `#070707`, bone `#e8e4da`, gold `#c9a24a`).
+- `icon.svg`: the app icon master. A bone serif V (Cormorant Garamond, converted to outlined paths so no font is needed) with a gold voice line passing through it, on a flat near-black rounded square, in the colours of [solafide.dev](https://solafide.dev) (black `#070707`, bone `#e8e4da`, gold `#c9a24a`).
 - `icon-512.png`: the master rendered at 512 px.
-- `banner.svg`: the README banner master (icon, wordmark in Cormorant Garamond, tagline). The PNG used by the README is `docs/images/banner.png`.
+- `banner.svg`: the README banner master (the mark, the wordmark in Cormorant Garamond, tagline). The PNG used by the README is `docs/images/banner.png`. The wordmark and tagline in the banner are live text, so render it on a machine with Cormorant Garamond and JetBrains Mono installed.
 
 ## Regenerating
 
@@ -18,4 +18,4 @@ Then generate every desktop icon size (PNG, `.ico`, `.icns`, Windows Store logos
 cargo tauri icon icon-1024.png -o crates/vivavox-app/icons
 ```
 
-The web page's favicon is the same SVG (`crates/vivavox-core/web/favicon.svg`), with `favicon.ico` copied from `crates/vivavox-app/icons/icon.ico`.
+The web page's favicon, which is also the logo in the page header, is the same SVG (`crates/vivavox-core/web/favicon.svg`), with `favicon.ico` copied from `crates/vivavox-app/icons/icon.ico`.
