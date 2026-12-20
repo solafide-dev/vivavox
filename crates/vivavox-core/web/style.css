@@ -1,7 +1,8 @@
 :root { --bg: #f6f4ef; --card: #fff; --ink: #222; --muted: #777; --accent: #7a2e2e; --rec: #c62828; }
 * { box-sizing: border-box; }
 body { margin: 0; font: 16px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--ink); }
-header { display: flex; align-items: baseline; gap: 1rem; padding: 1rem 1.5rem; }
+header { display: flex; align-items: center; gap: .7rem; padding: 1rem 1.5rem; }
+header .logo { display: block; }
 h1 { margin: 0; font-size: 1.6rem; }
 h2 { margin: 0 0 .6rem; font-size: 1.1rem; }
 main { max-width: 720px; margin: 0 auto; padding: 0 1rem 2rem; display: grid; gap: 1rem; }
