@@ -102,7 +102,7 @@ jobs:
           releaseBody: |
             VivaVox is a small, free audio recorder from [Sola Fide](https://solafide.dev). It records from an audio input, saves WAV, FLAC or MP3, and hosts an HTTP API and a small web page, so a person or another program can start and stop recordings. It runs on Windows, macOS and Linux. It normally lives in the system tray (menu bar on macOS) with a window, and the same install can run it headless, without a window, where there is no desktop.
 
-            Its main purpose is a simple recorder that other software can drive. One example is [FreeShow](https://freeshow.app): a slide action can send a web request, so the first slide of a sermon can start the recording and the next item can stop it ([setup guide](https://github.com/solafide-dev/vivavox/blob/${{ steps.tag.outputs.tag }}/docs/freeshow.md)). VivaVox ships separately from [ChurchKit](https://github.com/solafide-dev/church-kit) and can be used alongside it.
+            Its main purpose is a simple recorder that other software can drive. One example is [FreeShow](https://freeshow.app): a slide action can send a web request, so the first slide of a sermon can start the recording and the next item can stop it ([setup guide](https://github.com/solafide-dev/vivavox/blob/${{ steps.tag.outputs.tag }}/docs/freeshow.md)).
 
             This is a pre-release.
 
