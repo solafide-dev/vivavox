@@ -14,6 +14,7 @@ The name comes from Luther's *viva vox evangelii*, "the living voice of the gosp
 
 - Record from any input device the system offers, in mono or stereo, at a chosen sample rate.
 - Save as WAV, FLAC or MP3, with a file name built from the date and time.
+- Clean up the voice as it records, if you turn that on, and keep the raw recording beside it (see [Voice clean-up](#voice-clean-up)).
 - Start and stop from the web page, the tray menu, or the HTTP API. Starting while already recording, and stopping while idle, do nothing, so a repeated request is harmless.
 - Stop by itself after a maximum length, and refuse to start when the disk is nearly full.
 - Keep a recording usable if the computer loses power or the program is killed (see [If a recording is interrupted](#if-a-recording-is-interrupted)).
@@ -108,6 +109,8 @@ The config file is `config.toml` in the system's config folder for VivaVox:
 | `sample_rate` | `48000` | In Hz, 8000 to 192000. The device must support it. |
 | `format` | `"wav"` | `"wav"`, `"flac"` or `"mp3"`. |
 | `mp3_bitrate_kbps` | `192` | MP3 bit rate: 64, 96, 128, 160, 192, 224, 256 or 320. |
+| `voice_cleanup` | `false` | Clean up the voice while recording. See [Voice clean-up](#voice-clean-up). |
+| `keep_raw` | `true` | With `voice_cleanup` on, also keep the untouched recording, as `<name>-raw`. Does nothing when `voice_cleanup` is off. |
 | `output_dir` | Music folder, `VivaVox` subfolder | Where recordings are saved. |
 | `filename_pattern` | `"{date}-{time}"` | File name without extension. `{date}` is `YYYY-MM-DD`, `{time}` is `HH-MM-SS`, `{datetime}` is both. If the name is taken, `-2`, `-3` and so on are added. |
 | `max_minutes` | `180` | Stop automatically after this many minutes. `0` means no limit. |
@@ -118,6 +121,21 @@ The config file is `config.toml` in the system's config folder for VivaVox:
 | `ffmpeg_path` | `""` | Where ffmpeg is. Empty means: beside the VivaVox program, then on `PATH`. |
 
 Unknown keys are refused, so a typo is reported rather than ignored. Changes made in the web page or through the API are saved back to this file. If you edit the file by hand while VivaVox is running, restart it.
+
+## Voice clean-up
+
+Voice clean-up is off unless you turn it on, with **Clean up the voice** in the settings or `voice_cleanup = true`. It is meant for speech, and it will spoil music: leave it off if you record singing. While recording, it:
+
+1. cuts rumble below the voice (under 80 Hz);
+2. takes out steady background noise, such as fans and hiss, with [RNNoise](https://jmvalin.ca/demo/rnnoise/);
+3. gently evens out loud and quiet passages;
+4. holds back sudden peaks so they do not distort.
+
+It does not make the recording louder, and it can come out a little quieter; set the loudness when you prepare the recording for publishing.
+
+The cleaned recording has the usual name, for example `2026-12-20-10-30-00.wav`. Unless you set `keep_raw = false`, the untouched recording is saved beside it as `2026-12-20-10-30-00-raw.wav`, in the same format, so you can go back to it if the clean-up does not sound right. Two files take twice the space: in stereo WAV at 48 kHz, about 1.4 GB an hour instead of 0.7 GB. A program that watches the recordings folder will see both files, and should skip names ending in `-raw`.
+
+If the clean-up cannot run, for example because `ffmpeg_path` points to an ffmpeg without the filters it needs, VivaVox records without it and shows a warning, so the recording is not lost.
 
 ## API
 
@@ -161,16 +179,19 @@ curl -X PATCH http://127.0.0.1:5111/config -H "Content-Type: application/json" -
     "duration_seconds": 2410.3,
     "size_bytes": 463000000,
     "reason": "requested",
-    "error": null
+    "error": null,
+    "voice_cleanup": false,
+    "raw_path": null,
+    "warning": null
   }
 }
 ```
 
-`reason` is `requested`, `max_length`, `shutdown` or `error`.
+`reason` is `requested`, `max_length`, `shutdown` or `error`. `voice_cleanup` says whether the file at `path` was cleaned up, `raw_path` is the raw recording if one was kept, and `warning` says why the clean-up was skipped, if it was. `POST /stop` returns the same `recording`.
 
 ## If a recording is interrupted
 
-While recording, the file is written as `<name>.part.<ext>` and renamed to `<name>.<ext>` when the recording stops.
+While recording, the file is written as `<name>.part.<ext>` and renamed to `<name>.<ext>` when the recording stops. A raw recording kept by the voice clean-up is treated the same way.
 
 - If VivaVox itself is killed or crashes, ffmpeg sees its input close and finishes the file normally.
 - If the computer loses power, or ffmpeg is killed, the `.part` file is left behind. The next time VivaVox starts, it repairs the file and renames it. WAV files have their header sizes fixed from the file's length; FLAC and MP3 are made of separate frames, so a cut-off file still plays up to where it ends.
@@ -196,3 +217,5 @@ Run the tests with `cargo test --workspace`. They use a generated tone, so no so
 VivaVox is MIT licensed; see [LICENSE](LICENSE).
 
 The downloads bundle ffmpeg as a separate program that VivaVox runs. The Windows and Linux downloads include an LGPL build of ffmpeg from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds), and its license text is included. The macOS downloads include a GPL build from [ffmpeg.martin-riedl.de](https://ffmpeg.martin-riedl.de/). ffmpeg's source is available from [ffmpeg.org](https://ffmpeg.org/download.html) and from those build projects.
+
+The voice clean-up uses a trained noise model from [GregorR/rnnoise-models](https://github.com/GregorR/rnnoise-models), whose author states it is not subject to copyright.

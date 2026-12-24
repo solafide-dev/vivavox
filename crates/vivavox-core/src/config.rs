@@ -50,6 +50,9 @@ fn default_mp3_bitrate() -> u32 {
 fn default_bind() -> String {
     DEFAULT_BIND.to_string()
 }
+fn default_keep_raw() -> bool {
+    true
+}
 fn default_output_dir() -> PathBuf {
     default_recordings_dir()
 }
@@ -70,6 +73,12 @@ pub struct Config {
     /// MP3 bit rate in kbit/s (ignored for wav and flac).
     #[serde(default = "default_mp3_bitrate")]
     pub mp3_bitrate_kbps: u32,
+    /// Clean the voice up while recording: cut rumble and noise, even out the level.
+    #[serde(default)]
+    pub voice_cleanup: bool,
+    /// With voice_cleanup on, also keep the untouched recording, as <name>-raw.
+    #[serde(default = "default_keep_raw")]
+    pub keep_raw: bool,
     /// Folder recordings are written to.
     #[serde(default = "default_output_dir")]
     pub output_dir: PathBuf,
@@ -105,6 +114,8 @@ impl Default for Config {
             sample_rate: default_sample_rate(),
             format: default_format(),
             mp3_bitrate_kbps: default_mp3_bitrate(),
+            voice_cleanup: false,
+            keep_raw: default_keep_raw(),
             output_dir: default_output_dir(),
             filename_pattern: default_pattern(),
             max_minutes: default_max_minutes(),
@@ -126,6 +137,8 @@ pub struct ConfigPatch {
     pub sample_rate: Option<u32>,
     pub format: Option<Format>,
     pub mp3_bitrate_kbps: Option<u32>,
+    pub voice_cleanup: Option<bool>,
+    pub keep_raw: Option<bool>,
     pub output_dir: Option<PathBuf>,
     pub filename_pattern: Option<String>,
     pub max_minutes: Option<u32>,
@@ -153,6 +166,12 @@ impl Config {
         }
         if let Some(v) = p.mp3_bitrate_kbps {
             c.mp3_bitrate_kbps = v;
+        }
+        if let Some(v) = p.voice_cleanup {
+            c.voice_cleanup = v;
+        }
+        if let Some(v) = p.keep_raw {
+            c.keep_raw = v;
         }
         if let Some(v) = p.output_dir {
             c.output_dir = v;
@@ -358,16 +377,22 @@ mod tests {
         let c: Config = toml::from_str("format = \"flac\"\n").unwrap();
         assert_eq!(c.format, Format::Flac);
         assert_eq!(c.channels, 2);
+        assert!(!c.voice_cleanup, "clean-up is opt-in");
+        assert!(c.keep_raw, "the raw recording is kept unless turned off");
     }
 
     #[test]
     fn patch_changes_only_given_fields() {
         let c = Config::default();
-        let p: ConfigPatch = serde_json::from_str(r#"{"channels": 1, "format": "mp3"}"#).unwrap();
+        let p: ConfigPatch =
+            serde_json::from_str(r#"{"channels": 1, "format": "mp3", "voice_cleanup": true}"#)
+                .unwrap();
         let n = c.apply(p);
         assert_eq!(n.channels, 1);
         assert_eq!(n.format, Format::Mp3);
         assert_eq!(n.sample_rate, c.sample_rate);
+        assert!(n.voice_cleanup);
+        assert!(n.keep_raw);
     }
 
     #[test]

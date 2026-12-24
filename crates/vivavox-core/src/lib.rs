@@ -1,6 +1,7 @@
 //! VivaVox core: config, recorder and HTTP API, with no GUI.
 
 pub mod api;
+pub mod cleanup;
 pub mod config;
 pub mod recorder;
 pub mod source;

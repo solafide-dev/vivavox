@@ -101,7 +101,8 @@
       var form = $("config-form");
       Object.keys(c).forEach(function (k) {
         var el = form.elements[k];
-        if (el) el.value = c[k];
+        if (!el) return;
+        if (el.type === "checkbox") el.checked = c[k]; else el.value = c[k];
       });
       $("config-path").textContent = "Saved in " + c.config_path;
     }).catch(function (e) { say(e.message); });
@@ -127,8 +128,10 @@
   $("config-form").onsubmit = function (ev) {
     ev.preventDefault();
     var form = ev.target, body = {};
-    ["channels", "sample_rate", "format", "mp3_bitrate_kbps", "output_dir", "filename_pattern", "max_minutes", "min_free_mb", "bind", "token", "webhook_url", "ffmpeg_path"].forEach(function (k) {
-      var v = form.elements[k].value;
+    ["channels", "sample_rate", "format", "mp3_bitrate_kbps", "voice_cleanup", "keep_raw", "output_dir", "filename_pattern", "max_minutes", "min_free_mb", "bind", "token", "webhook_url", "ffmpeg_path"].forEach(function (k) {
+      var el = form.elements[k];
+      if (el.type === "checkbox") { body[k] = el.checked; return; }
+      var v = el.value;
       body[k] = numeric.indexOf(k) >= 0 ? Number(v) : v;
     });
     api("/config", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })

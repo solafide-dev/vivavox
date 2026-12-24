@@ -61,6 +61,8 @@
         <select name="format"><option value="wav">WAV</option><option value="flac">FLAC</option><option value="mp3">MP3</option></select>
       </label>
       <label>MP3 bit rate (kbit/s) <input name="mp3_bitrate_kbps" type="number"></label>
+      <label class="check"><input name="voice_cleanup" type="checkbox"> Clean up the voice (cuts rumble and background noise, evens out the level)</label>
+      <label class="check"><input name="keep_raw" type="checkbox"> With clean-up on, also keep the raw recording</label>
       <label>Output folder <input name="output_dir" type="text"></label>
       <label>File name pattern <input name="filename_pattern" type="text"></label>
       <label>Maximum length (minutes, 0 = no limit) <input name="max_minutes" type="number"></label>

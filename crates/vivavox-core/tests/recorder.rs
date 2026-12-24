@@ -136,3 +136,107 @@ fn recovers_partial_wav_left_by_a_crash() {
     let probe = ffprobe(&env.out().join("crash.wav"));
     assert!(probe.contains("duration=1.0"), "{probe}");
 }
+
+fn duration(path: &std::path::Path) -> f64 {
+    let probe = ffprobe(path);
+    probe
+        .split("duration=")
+        .nth(1)
+        .and_then(|d| d.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no duration: {probe}"))
+}
+
+async fn record_with(
+    env: &Env,
+    change: impl FnOnce(&mut vivavox_core::config::Config),
+) -> vivavox_core::recorder::FinishedRecording {
+    let mut c = env.rec.config();
+    c.filename_pattern = "sermon".into();
+    change(&mut c);
+    env.rec.set_config(c).unwrap();
+    env.rec.start().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let (_, fin) = env.rec.stop().await.unwrap();
+    let fin = fin.unwrap();
+    assert!(fin.error.is_none(), "{:?}", fin.error);
+    fin
+}
+
+#[tokio::test]
+async fn cleanup_is_off_by_default() {
+    let env = Env::new();
+    let fin = record_with(&env, |_| {}).await;
+    assert!(!fin.voice_cleanup);
+    assert!(fin.raw_path.is_none());
+    assert_eq!(env.rec.recordings().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn cleanup_keeps_the_raw_recording_in_every_format() {
+    for fmt in [Format::Wav, Format::Flac, Format::Mp3] {
+        let env = Env::new();
+        let fin = record_with(&env, |c| {
+            c.format = fmt;
+            c.voice_cleanup = true;
+        })
+        .await;
+        assert!(fin.voice_cleanup, "{:?}", fin.warning);
+        assert!(fin.warning.is_none());
+        let raw = fin.raw_path.expect("the raw recording is kept by default");
+        assert_eq!(
+            raw,
+            env.out().join(format!("sermon-raw.{}", fmt.extension()))
+        );
+        assert_ne!(
+            std::fs::read(&fin.path).unwrap(),
+            std::fs::read(&raw).unwrap()
+        );
+        // The filters work at 48 kHz; the file must still be at the rate asked for.
+        assert!(ffprobe(&fin.path).contains("sample_rate=16000"));
+        let (clean, raw) = (duration(&fin.path), duration(&raw));
+        assert!(raw > 0.8, "{raw}");
+        assert!((clean - raw).abs() < 0.1, "{fmt:?}: {clean} and {raw}");
+        assert_eq!(env.rec.recordings().unwrap().len(), 2, "no .part left");
+    }
+}
+
+#[tokio::test]
+async fn cleanup_without_keeping_raw_writes_one_file() {
+    let env = Env::new();
+    let fin = record_with(&env, |c| {
+        c.voice_cleanup = true;
+        c.keep_raw = false;
+    })
+    .await;
+    assert!(fin.voice_cleanup);
+    assert!(fin.raw_path.is_none());
+    assert_eq!(env.rec.recordings().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_existing_raw_recording_is_not_overwritten() {
+    let env = Env::new();
+    std::fs::create_dir_all(env.out()).unwrap();
+    std::fs::write(env.out().join("sermon-raw.wav"), b"earlier").unwrap();
+    let fin = record_with(&env, |c| c.voice_cleanup = true).await;
+    assert_eq!(fin.name, "sermon-2.wav");
+    assert_eq!(fin.raw_path.unwrap(), env.out().join("sermon-2-raw.wav"));
+    assert_eq!(
+        std::fs::read(env.out().join("sermon-raw.wav")).unwrap(),
+        b"earlier"
+    );
+}
+
+/// A clean-up that cannot run must not cost the recording.
+#[tokio::test]
+async fn records_without_cleanup_when_it_cannot_run() {
+    let env = Env::new();
+    // A folder where the model file belongs: it can be neither read nor written.
+    std::fs::create_dir_all(env.dir.join("voice-cleanup.rnnn")).unwrap();
+    let fin = record_with(&env, |c| c.voice_cleanup = true).await;
+    assert!(!fin.voice_cleanup);
+    assert!(fin.raw_path.is_none());
+    assert!(fin.warning.unwrap().contains("without voice clean-up"));
+    assert!(env.rec.status().last_error.is_some());
+    assert!(duration(&fin.path) > 0.8);
+}

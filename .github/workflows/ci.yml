@@ -43,6 +43,11 @@ jobs:
       - name: Fetch the bundled ffmpeg
         shell: bash
         run: scripts/fetch-ffmpeg.sh ${{ matrix.target }}
+      - name: Check the bundled ffmpeg has the voice clean-up's filters
+        shell: bash
+        run: |
+          filters="$(crates/vivavox-app/binaries/vivavox-ffmpeg-${{ matrix.target }}* -hide_banner -filters)"
+          for f in highpass arnndn acompressor alimiter; do grep -qw "$f" <<<"$filters" || { echo "missing $f"; exit 1; }; done
       - name: Build the command-line program the desktop app bundles
         shell: bash
         run: scripts/bundle-cli.sh ${{ matrix.target }}

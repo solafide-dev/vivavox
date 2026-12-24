@@ -1,5 +1,6 @@
 //! The recorder: owns the current recording, talks to an AudioSource and to ffmpeg.
 
+use crate::cleanup;
 use crate::config::{Config, Format};
 use crate::source::{peak, AudioSource, CaptureEvent, CaptureSpec, DeviceInfo, LevelMeter};
 use anyhow::{anyhow, bail, Context, Result};
@@ -35,6 +36,12 @@ pub struct FinishedRecording {
     pub size_bytes: u64,
     pub reason: StopReason,
     pub error: Option<String>,
+    /// True when `path` went through the voice clean-up.
+    pub voice_cleanup: bool,
+    /// The untouched recording kept beside a cleaned one.
+    pub raw_path: Option<PathBuf>,
+    /// Something to know about a recording that is otherwise fine.
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -80,6 +87,7 @@ struct Active {
     started: Instant,
     stop_tx: std::sync::mpsc::Sender<()>,
     done_rx: tokio::sync::oneshot::Receiver<FinishedRecording>,
+    warning: Option<String>,
 }
 
 struct Inner {
@@ -207,8 +215,11 @@ impl Recorder {
         let result = tokio::task::spawn_blocking(move || me.begin(&cfg)).await?;
         match result {
             Ok(active) => {
-                self.inner.lock().unwrap().active = Some(active);
-                self.inner.lock().unwrap().last_error = None;
+                {
+                    let mut inner = self.inner.lock().unwrap();
+                    inner.last_error = active.warning.clone();
+                    inner.active = Some(active);
+                }
                 self.emit_state();
                 Ok((self.status(), true))
             }
@@ -221,7 +232,10 @@ impl Recorder {
     }
 
     fn begin(self: &Arc<Self>, cfg: &Config) -> Result<Active> {
-        std::fs::create_dir_all(&cfg.output_dir)
+        // Absolute, because ffmpeg may be run from another folder (see below).
+        let output_dir = std::path::absolute(&cfg.output_dir)
+            .with_context(|| format!("output folder {}", cfg.output_dir.display()))?;
+        std::fs::create_dir_all(&output_dir)
             .with_context(|| format!("creating output folder {}", cfg.output_dir.display()))?;
         let free = fs4::available_space(&cfg.output_dir)
             .with_context(|| format!("checking free space on {}", cfg.output_dir.display()))?;
@@ -234,17 +248,35 @@ impl Recorder {
                 cfg.min_free_mb
             );
         }
-        let ffmpeg = find_ffmpeg(&cfg.ffmpeg_path)?;
+        let ffmpeg = std::path::absolute(find_ffmpeg(&cfg.ffmpeg_path)?)?;
+
+        // A clean-up that cannot run must not cost the recording: record without it.
+        let mut warning = None;
+        let mut cleanup_dir = None;
+        if cfg.voice_cleanup {
+            let dir = self.config_path.parent().unwrap_or(Path::new("."));
+            match cleanup::prepare(&ffmpeg, dir, cfg.sample_rate, cfg.channels) {
+                Ok(dir) => cleanup_dir = Some(dir),
+                Err(e) => {
+                    let w = format!("recording without voice clean-up, which could not run: {e:#}");
+                    tracing::warn!("{w}");
+                    warning = Some(w);
+                }
+            }
+        }
+        let keep_raw = cleanup_dir.is_some() && cfg.keep_raw;
 
         let now = chrono::Local::now();
         let stem = cfg.render_filename(now);
         let ext = cfg.format.extension();
-        let mut final_path = cfg.output_dir.join(format!("{stem}.{ext}"));
+        let taken = |p: &Path| p.exists() || part_path_for(p).exists();
+        let mut final_path = output_dir.join(format!("{stem}.{ext}"));
         let mut n = 2;
-        while final_path.exists() || part_path_for(&final_path).exists() {
-            final_path = cfg.output_dir.join(format!("{stem}-{n}.{ext}"));
+        while taken(&final_path) || (keep_raw && taken(&raw_path_for(&final_path))) {
+            final_path = output_dir.join(format!("{stem}-{n}.{ext}"));
             n += 1;
         }
+        let raw_path = keep_raw.then(|| raw_path_for(&final_path));
         let part_path = part_path_for(&final_path);
 
         let mut cmd = Command::new(&ffmpeg);
@@ -259,23 +291,20 @@ impl Recorder {
                 "-i",
                 "pipe:0",
             ]);
-        match cfg.format {
-            Format::Wav => {
-                cmd.args(["-c:a", "pcm_s16le"]);
-            }
-            Format::Flac => {
-                cmd.args(["-c:a", "flac"]);
-            }
-            Format::Mp3 => {
-                cmd.args([
-                    "-c:a",
-                    "libmp3lame",
-                    "-b:a",
-                    &format!("{}k", cfg.mp3_bitrate_kbps),
-                ]);
-            }
+        if let Some(raw) = &raw_path {
+            cmd.args(["-map", "0:a"])
+                .args(codec_args(cfg))
+                .arg(part_path_for(raw));
         }
-        cmd.arg(&part_path)
+        cmd.args(["-map", "0:a"]);
+        if let Some(dir) = &cleanup_dir {
+            // The filter names its model relative to this folder.
+            cmd.current_dir(dir)
+                .args(["-af", cleanup::FILTERS])
+                .args(["-ar", &cfg.sample_rate.to_string()]);
+        }
+        cmd.args(codec_args(cfg))
+            .arg(&part_path)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -301,6 +330,8 @@ impl Recorder {
         let events = self.events.clone();
         let format = cfg.format;
         let (fp, pp) = (final_path.clone(), part_path.clone());
+        let voice_cleanup = cleanup_dir.is_some();
+        let thread_warning = warning.clone();
         let started = Instant::now();
 
         // The capture is opened on the writer thread and stays there, because on
@@ -322,6 +353,9 @@ impl Recorder {
                     let _ = child.kill();
                     let _ = child.wait();
                     let _ = std::fs::remove_file(&pp);
+                    if let Some(raw) = &raw_path {
+                        let _ = std::fs::remove_file(part_path_for(raw));
+                    }
                     let _ = ready_tx.send(Err(format!("{e:#}")));
                     return;
                 }
@@ -376,6 +410,16 @@ impl Recorder {
                     pp.clone()
                 }
             };
+            let raw_path = raw_path.map(|raw| {
+                let part = part_path_for(&raw);
+                match std::fs::rename(&part, &raw) {
+                    Ok(()) => raw,
+                    Err(e) => {
+                        error.get_or_insert(format!("renaming {} failed: {e}", part.display()));
+                        part
+                    }
+                }
+            });
             let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
             let finished = FinishedRecording {
                 name: path
@@ -394,6 +438,9 @@ impl Recorder {
                     StopReason::Requested
                 },
                 error,
+                voice_cleanup,
+                raw_path,
+                warning: thread_warning,
             };
             level.set(0.0);
             let _ = done_tx.send(finished);
@@ -433,6 +480,7 @@ impl Recorder {
             started,
             stop_tx,
             done_rx,
+            warning,
         })
     }
 
@@ -473,7 +521,7 @@ impl Recorder {
         {
             let mut inner = self.inner.lock().unwrap();
             inner.last_recording = Some(fin.clone());
-            inner.last_error = fin.error.clone();
+            inner.last_error = fin.error.clone().or(fin.warning.clone());
         }
         let _ = self.events.send(Event::Finished {
             recording: fin.clone(),
@@ -587,6 +635,32 @@ fn read_stderr(child: &mut Child) -> String {
         let _ = e.read_to_string(&mut s);
     }
     s.trim().to_string()
+}
+
+fn codec_args(cfg: &Config) -> Vec<String> {
+    match cfg.format {
+        Format::Wav => vec!["-c:a".into(), "pcm_s16le".into()],
+        Format::Flac => vec!["-c:a".into(), "flac".into()],
+        Format::Mp3 => vec![
+            "-c:a".into(),
+            "libmp3lame".into(),
+            "-b:a".into(),
+            format!("{}k", cfg.mp3_bitrate_kbps),
+        ],
+    }
+}
+
+/// "x/2026-12-20.wav" -> "x/2026-12-20-raw.wav"
+pub fn raw_path_for(final_path: &Path) -> PathBuf {
+    let ext = final_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("wav");
+    let stem = final_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("recording");
+    final_path.with_file_name(format!("{stem}-raw.{ext}"))
 }
 
 /// "x/2026-12-20.wav" -> "x/2026-12-20.part.wav"
