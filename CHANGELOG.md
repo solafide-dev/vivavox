@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- Voice clean-up did not run when the settings file was given as a bare file name (`--config my.toml`); the recording was made without it, with a warning. It now runs.
+
 ## 0.3.0
 
 - **A new look.** One window with three places, Record, Recordings and Settings, in light or dark to match the system.

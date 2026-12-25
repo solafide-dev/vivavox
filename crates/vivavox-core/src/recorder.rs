@@ -487,7 +487,10 @@ impl Recorder {
         let mut warning = None;
         let mut cleanup_dir = None;
         if cfg.voice_cleanup {
-            let dir = self.config_path.parent().unwrap_or(Path::new("."));
+            let dir = match self.config_path.parent() {
+                Some(d) if !d.as_os_str().is_empty() => d,
+                _ => Path::new("."),
+            };
             match cleanup::prepare(&ffmpeg, dir, cfg.sample_rate, cfg.channels) {
                 Ok(dir) => cleanup_dir = Some(dir),
                 Err(e) => {

@@ -23,6 +23,9 @@ pub enum SourceKind {
 /// builds the recorder.
 pub fn build(config_path: Option<PathBuf>, kind: SourceKind) -> Result<(Arc<Recorder>, PathBuf)> {
     let path = config_path.unwrap_or_else(config::default_config_path);
+    // Absolute, so the folder the file is in can always be named: a bare
+    // `--config my.toml` has no folder in its path.
+    let path = std::path::absolute(&path).unwrap_or(path);
     let cfg = config::load_or_create(&path)?;
     let source: Arc<dyn source::AudioSource> = match kind {
         SourceKind::Device => Arc::new(source::CpalSource),

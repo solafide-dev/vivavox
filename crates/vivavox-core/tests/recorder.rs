@@ -449,3 +449,24 @@ async fn a_device_at_another_rate_still_gives_the_rate_asked_for() {
     let d = duration(&fin.path);
     assert!((1.2..2.0).contains(&d), "{d}");
 }
+
+/// A settings file named without a folder (`--config my.toml`) once stopped the
+/// clean-up from running, because the folder it keeps its model in had no name.
+#[test]
+fn a_bare_settings_file_name_is_given_its_folder() {
+    let env = Env::new();
+    let dir = env.dir.join("elsewhere");
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = std::env::current_dir().unwrap();
+    // Only this test changes the working folder, and only for these two lines.
+    std::env::set_current_dir(&dir).unwrap();
+    let built = vivavox_core::build(Some("my.toml".into()), vivavox_core::SourceKind::Fake);
+    std::env::set_current_dir(old).unwrap();
+    let (rec, path) = built.unwrap();
+    assert!(path.is_absolute(), "{}", path.display());
+    // Compared in their fullest form: the systems write the same folder differently.
+    assert_eq!(
+        rec.config_path().parent().unwrap().canonicalize().unwrap(),
+        dir.canonicalize().unwrap()
+    );
+}
