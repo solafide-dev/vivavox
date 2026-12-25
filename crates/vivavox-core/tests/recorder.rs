@@ -240,3 +240,212 @@ async fn records_without_cleanup_when_it_cannot_run() {
     assert!(env.rec.status().last_error.is_some());
     assert!(duration(&fin.path) > 0.8);
 }
+
+async fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
+    for _ in 0..100 {
+        if ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[tokio::test]
+async fn a_start_can_name_its_recording() {
+    let env = Env::new();
+    env.rec
+        .start_named(Some("easter-{date}".into()))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let (_, fin) = env.rec.stop().await.unwrap();
+    let name = fin.unwrap().name;
+    assert!(
+        name.starts_with("easter-20") && name.ends_with(".wav"),
+        "{name}"
+    );
+    let e = env.rec.start_named(Some("a/b".into())).await.unwrap_err();
+    assert!(format!("{e:#}").contains("name must not contain"), "{e:#}");
+    assert!(!env.rec.is_recording());
+}
+
+#[tokio::test]
+async fn the_level_shows_while_idle_only_when_someone_is_watching() {
+    let env = Env::new();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!env.rec.status().monitoring, "nobody is watching");
+
+    env.rec.listener_joined();
+    wait_for("the level", || {
+        let s = env.rec.status();
+        s.monitoring && s.level > 0.1
+    })
+    .await;
+
+    // Recording takes the input over, and gives it back afterwards.
+    env.rec.start().await.unwrap();
+    assert!(!env.rec.status().monitoring);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (_, fin) = env.rec.stop().await.unwrap();
+    assert!(fin.unwrap().error.is_none());
+    wait_for("the level to come back", || env.rec.status().monitoring).await;
+
+    let mut c = env.rec.config();
+    c.monitor = false;
+    env.rec.set_config(c).unwrap();
+    wait_for("the level to go", || {
+        let s = env.rec.status();
+        !s.monitoring && s.level == 0.0
+    })
+    .await;
+
+    let mut c = env.rec.config();
+    c.monitor = true;
+    env.rec.set_config(c).unwrap();
+    wait_for("the level again", || env.rec.status().monitoring).await;
+    env.rec.listener_left();
+    wait_for("the input to be let go", || !env.rec.status().monitoring).await;
+}
+
+#[tokio::test]
+async fn an_input_that_cannot_open_is_reported_while_idle() {
+    let env = Env::new();
+    let mut c = env.rec.config();
+    c.device = "fake-missing".into();
+    env.rec.set_config(c).unwrap();
+    env.rec.listener_joined();
+    wait_for("the input error", || {
+        env.rec
+            .status()
+            .input_error
+            .is_some_and(|e| e.contains("not found"))
+    })
+    .await;
+    let mut c = env.rec.config();
+    c.device = String::new();
+    env.rec.set_config(c).unwrap();
+    wait_for("the error to clear", || {
+        let s = env.rec.status();
+        s.input_error.is_none() && s.level > 0.1
+    })
+    .await;
+    env.rec.listener_left();
+}
+
+#[tokio::test]
+async fn chosen_inputs_are_the_ones_recorded() {
+    // The fake device's input n is quieter by a factor of n; the tone peaks at 0.5.
+    let env = Env::new();
+    let mut c = env.rec.config();
+    c.channels = 1;
+    c.input_channels = vec![3];
+    env.rec.set_config(c).unwrap();
+    env.rec.start().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let level = env.rec.status().level;
+    let (_, fin) = env.rec.stop().await.unwrap();
+    assert!(fin.unwrap().error.is_none());
+    assert!((level - 0.5 / 3.0).abs() < 0.02, "{level}");
+
+    let mut c = env.rec.config();
+    c.input_channels = vec![9];
+    env.rec.set_config(c).unwrap();
+    let e = env.rec.start().await.unwrap_err();
+    assert!(format!("{e:#}").contains("only 4"), "{e:#}");
+}
+
+#[tokio::test]
+async fn a_recording_whose_device_dies_is_closed_and_kept() {
+    let env = Env::new();
+    let mut c = env.rec.config();
+    c.device = "fake-dies".into();
+    env.rec.set_config(c).unwrap();
+    env.rec.start().await.unwrap();
+    wait_for("the recording to end by itself", || !env.rec.is_recording()).await;
+    let s = env.rec.status();
+    let last = s.last_recording.unwrap();
+    assert_eq!(last.reason, StopReason::Error);
+    assert!(last.error.unwrap().contains("died"));
+    assert!(s.last_error.unwrap().contains("died"));
+    assert!(duration(&last.path) > 0.2, "what was recorded is kept");
+}
+
+#[tokio::test]
+async fn recordings_can_be_found_and_deleted_but_not_the_one_being_made() {
+    use vivavox_core::recorder::FileError;
+    let env = Env::new();
+    let fin = record_with(&env, |c| c.voice_cleanup = true).await;
+    assert!(matches!(
+        env.rec.recording_path("nothing.wav"),
+        Err(FileError::NotFound)
+    ));
+    for sneaky in ["../config.toml", "..\\config.toml", "/etc/passwd", ".wav"] {
+        assert!(matches!(
+            env.rec.recording_path(sneaky),
+            Err(FileError::NotFound)
+        ));
+    }
+    std::fs::write(env.out().join("notes.txt"), b"x").unwrap();
+    assert!(matches!(
+        env.rec.delete_recording("notes.txt"),
+        Err(FileError::NotFound)
+    ));
+    assert_eq!(env.rec.recording_path(&fin.name).unwrap(), fin.path);
+
+    env.rec.start().await.unwrap();
+    let now = env.rec.status().file.unwrap();
+    let now_name = now.file_name().unwrap().to_string_lossy().to_string();
+    for busy in [
+        now_name.clone(),
+        now_name.replace(".wav", ".part.wav"),
+        now_name.replace(".wav", "-raw.part.wav"),
+    ] {
+        assert!(
+            matches!(env.rec.delete_recording(&busy), Err(FileError::Busy)),
+            "{busy}"
+        );
+    }
+    env.rec.delete_recording(&fin.name).unwrap();
+    assert!(!fin.path.exists());
+    env.rec.stop().await.unwrap();
+    env.rec.delete_recording(&now_name).unwrap();
+}
+
+#[tokio::test]
+async fn a_device_at_another_rate_still_gives_the_rate_asked_for() {
+    use vivavox_core::source::{AudioSource, Capture, CaptureSpec, DeviceInfo, FakeSource};
+    // A device that can only do 44.1 kHz, asked for 16 kHz.
+    struct Cd(FakeSource);
+    impl AudioSource for Cd {
+        fn list_devices(&self) -> anyhow::Result<Vec<DeviceInfo>> {
+            self.0.list_devices()
+        }
+        fn capture_rate(&self, _: &CaptureSpec) -> anyhow::Result<u32> {
+            Ok(44_100)
+        }
+        fn start(&self, spec: &CaptureSpec) -> anyhow::Result<Capture> {
+            let mut s = spec.clone();
+            s.sample_rate = 44_100;
+            self.0.start(&s)
+        }
+        fn kind(&self) -> &'static str {
+            "fake"
+        }
+    }
+    let env = Env::new();
+    let rec = vivavox_core::recorder::Recorder::new(
+        env.rec.config(),
+        env.dir.join("config.toml"),
+        std::sync::Arc::new(Cd(FakeSource::default())),
+    );
+    rec.start().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let (_, fin) = rec.stop().await.unwrap();
+    let fin = fin.unwrap();
+    assert!(fin.error.is_none(), "{:?}", fin.error);
+    assert!(ffprobe(&fin.path).contains("sample_rate=16000"));
+    // Played at the wrong rate it would be 2.75 times as long.
+    let d = duration(&fin.path);
+    assert!((1.2..2.0).contains(&d), "{d}");
+}

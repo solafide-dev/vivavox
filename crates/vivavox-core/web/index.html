@@ -3,76 +3,139 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>VivaVox</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="alternate icon" href="favicon.ico" sizes="any">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <img class="logo" src="favicon.svg" alt="" width="40" height="40">
-  <h1>VivaVox</h1>
-  <span id="version" class="muted"></span>
-</header>
+<nav class="bar">
+  <span class="name">VivaVox</span>
+  <a class="tab on" href="#record" data-tab="record">Record</a>
+  <a class="tab" href="#recordings" data-tab="recordings">Recordings</a>
+  <a class="tab" href="#settings" data-tab="settings">Settings</a>
+  <span id="version" class="muted push"></span>
+</nav>
 
-<section id="token-box" hidden>
-  <label>API token <input id="token" type="password" autocomplete="off"></label>
-  <button id="token-save">Use token</button>
-</section>
+<div class="status">
+  <span><span id="dot" class="dot"></span><b id="state">Idle</b></span>
+  <span id="elapsed" class="elapsed" hidden>0:00</span>
+  <span id="device-name" class="muted"></span>
+  <span class="meter" title="Input level"><i id="meter-fill"></i></span>
+  <span id="format-name" class="muted"></span>
+  <span class="push">
+    <button id="start" class="btn p">Start recording</button>
+    <button id="stop" class="btn" hidden>Stop</button>
+  </span>
+</div>
+
+<div id="note" class="note" hidden><span id="note-word" class="bad">Problem</span> <span id="note-text"></span></div>
+
+<div id="token-box" class="note" hidden>
+  <label for="token">This VivaVox asks for its API token</label>
+  <input id="token" class="in" type="password" autocomplete="off">
+  <button id="token-save" class="btn p">Use token</button>
+</div>
 
 <main>
-  <section class="card">
-    <div class="row">
-      <span id="state" class="state idle">idle</span>
-      <span id="elapsed" class="elapsed">0:00</span>
+  <section id="tab-record" class="cols">
+    <div class="pane">
+      <div class="lbl">Input</div>
+      <div class="form">
+        <label for="device">Device</label>
+        <div class="line"><select id="device" class="in plain"></select><button id="device-refresh" class="btn">Refresh</button></div>
+        <label for="inputs" class="inputs-row">Records from</label>
+        <div class="inputs-row"><select id="inputs" class="in plain"></select></div>
+        <span>Saves as</span><div id="sum-format"></div>
+        <span>Clean-up</span><div id="sum-cleanup"></div>
+        <span>Folder</span><div id="sum-folder" class="in ro"></div>
+      </div>
     </div>
-    <div class="meter"><div id="meter-fill"></div></div>
-    <p id="file" class="muted"></p>
-    <div class="row">
-      <button id="start" class="primary">Start recording</button>
-      <button id="stop">Stop</button>
+    <div class="pane">
+      <div id="now-box" hidden>
+        <div class="lbl">Recording now</div>
+        <div class="item live">
+          <div class="row"><span id="now-name" class="what"></span><span id="now-time" class="muted"></span></div>
+          <div id="now-sub" class="sub muted"></div>
+        </div>
+      </div>
+      <div class="lbl">Latest recordings</div>
+      <div id="latest"></div>
     </div>
-    <p id="message" class="message"></p>
   </section>
 
-  <section class="card">
-    <h2>Input</h2>
-    <label>Device
-      <select id="device"></select>
-    </label>
-    <button id="device-refresh">Refresh devices</button>
+  <section id="tab-recordings" hidden>
+    <div class="pane">
+      <div class="lbl">Recordings</div>
+      <div id="recordings"></div>
+    </div>
   </section>
 
-  <section class="card">
-    <h2>Recordings</h2>
-    <ul id="recordings"></ul>
-  </section>
-
-  <section class="card">
-    <h2>Settings</h2>
+  <section id="tab-settings" hidden>
     <form id="config-form">
-      <label>Channels
-        <select name="channels"><option value="1">1 (mono)</option><option value="2">2 (stereo)</option></select>
-      </label>
-      <label>Sample rate (Hz)
-        <select name="sample_rate"><option>22050</option><option>32000</option><option>44100</option><option>48000</option><option>96000</option></select>
-      </label>
-      <label>Format
-        <select name="format"><option value="wav">WAV</option><option value="flac">FLAC</option><option value="mp3">MP3</option></select>
-      </label>
-      <label>MP3 bit rate (kbit/s) <input name="mp3_bitrate_kbps" type="number"></label>
-      <label class="check"><input name="voice_cleanup" type="checkbox"> Clean up the voice (cuts rumble and background noise, evens out the level)</label>
-      <label class="check"><input name="keep_raw" type="checkbox"> With clean-up on, also keep the raw recording</label>
-      <label>Output folder <input name="output_dir" type="text"></label>
-      <label>File name pattern <input name="filename_pattern" type="text"></label>
-      <label>Maximum length (minutes, 0 = no limit) <input name="max_minutes" type="number"></label>
-      <label>Free space needed to start (MB) <input name="min_free_mb" type="number"></label>
-      <label>Listen address (restart to apply) <input name="bind" type="text"></label>
-      <label>API token (empty = none) <input name="token" type="text" autocomplete="off"></label>
-      <label>Webhook URL when a recording finishes <input name="webhook_url" type="text"></label>
-      <label>ffmpeg path (empty = automatic) <input name="ffmpeg_path" type="text"></label>
-      <button type="submit" class="primary">Save settings</button>
-      <p id="config-path" class="muted"></p>
+      <div class="pane">
+        <div class="lbl">Sound</div>
+        <div class="form">
+          <span>Channels</span>
+          <div class="seg"><label><input type="radio" name="channels" value="1"><span>Mono</span></label><label><input type="radio" name="channels" value="2"><span>Stereo</span></label></div>
+          <span>Level meter</span>
+          <div><div class="seg"><label><input type="radio" name="monitor" value="true"><span>Always</span></label><label><input type="radio" name="monitor" value="false"><span>Only while recording</span></label></div>
+            <div class="hint muted">"Always" listens to the input while this page is open, so you can check the sound before you record.</div></div>
+          <label for="f-rate">Sample rate</label>
+          <div><select id="f-rate" name="sample_rate" class="in plain short"><option value="22050">22050 Hz</option><option value="32000">32000 Hz</option><option value="44100">44100 Hz</option><option value="48000">48000 Hz</option><option value="96000">96000 Hz</option></select></div>
+          <span>Format</span>
+          <div class="seg"><label><input type="radio" name="format" value="wav"><span>WAV</span></label><label><input type="radio" name="format" value="flac"><span>FLAC</span></label><label><input type="radio" name="format" value="mp3"><span>MP3</span></label></div>
+          <label for="f-bitrate" class="mp3-only">MP3 bit rate</label>
+          <div class="mp3-only"><select id="f-bitrate" name="mp3_bitrate_kbps" class="in plain short"><option value="64">64 kbit/s</option><option value="96">96 kbit/s</option><option value="128">128 kbit/s</option><option value="160">160 kbit/s</option><option value="192">192 kbit/s</option><option value="224">224 kbit/s</option><option value="256">256 kbit/s</option><option value="320">320 kbit/s</option></select></div>
+        </div>
+      </div>
+      <div class="pane">
+        <div class="lbl">Voice clean-up</div>
+        <div class="form">
+          <span>Clean up the voice</span>
+          <div><div class="seg"><label><input type="radio" name="voice_cleanup" value="false"><span>Off</span></label><label><input type="radio" name="voice_cleanup" value="true"><span>On</span></label></div>
+            <div class="hint muted">Cuts rumble and background noise and evens out the level. For speech, not music.</div></div>
+          <span>Raw recording</span>
+          <div><div class="seg" id="keep-raw-seg"><label><input type="radio" name="keep_raw" value="true"><span>Keep it too</span></label><label><input type="radio" name="keep_raw" value="false"><span>Cleaned file only</span></label></div></div>
+        </div>
+      </div>
+      <div class="pane">
+        <div class="lbl">Files</div>
+        <div class="form">
+          <label for="f-dir">Folder</label><input id="f-dir" name="output_dir" class="in" type="text" spellcheck="false">
+          <label for="f-pattern">File name</label>
+          <div><input id="f-pattern" name="filename_pattern" class="in" type="text" spellcheck="false">
+            <div class="chips" id="pattern-chips"><span>{date}</span><span>{time}</span><span>{datetime}</span></div></div>
+          <label for="f-max">Stop after</label><div class="line"><input id="f-max" name="max_minutes" class="in short" type="number" min="0"><span class="muted">minutes (0 = never)</span></div>
+          <label for="f-free">Free space needed</label><div class="line"><input id="f-free" name="min_free_mb" class="in short" type="number" min="0"><span class="muted">MB, to start</span></div>
+        </div>
+      </div>
+      <div class="pane">
+        <div class="lbl">Other programs</div>
+        <div class="form">
+          <label for="f-bind">Listen address</label><div><input id="f-bind" name="bind" class="in" type="text" spellcheck="false"><div class="hint muted">Takes effect after a restart.</div></div>
+          <label for="f-token">API token</label><input id="f-token" name="token" class="in" type="text" autocomplete="off" spellcheck="false" placeholder="none">
+          <label for="f-hook">Webhook</label><div><input id="f-hook" name="webhook_url" class="in" type="text" spellcheck="false" placeholder="none"><div class="hint muted">An address VivaVox calls to tell another program what happened.</div></div>
+          <span>Tell it when</span>
+          <div class="toggles" id="webhook-events"><label><input type="checkbox" value="recording_started"><span>A recording starts</span></label><label><input type="checkbox" value="recording_finished"><span>It finishes</span></label><label><input type="checkbox" value="recording_failed"><span>It fails</span></label></div>
+          <label for="f-ffmpeg">ffmpeg</label><input id="f-ffmpeg" name="ffmpeg_path" class="in" type="text" spellcheck="false" placeholder="automatic">
+        </div>
+      </div>
+      <div class="pane" id="desktop-pane" hidden>
+        <div class="lbl">This computer</div>
+        <div class="form">
+          <span>When you sign in</span>
+          <div><div class="seg"><label><input type="radio" name="start_at_login" value="false"><span>Do nothing</span></label><label><input type="radio" name="start_at_login" value="true"><span>Open VivaVox</span></label></div>
+            <div class="hint muted">It opens in the tray, without its window, ready to record.</div></div>
+        </div>
+      </div>
+      <div class="pane">
+        <div class="form">
+          <span></span><div class="line"><button type="submit" class="btn p">Save</button><span id="save-note" class="muted"></span></div>
+          <span></span><div id="config-path" class="muted small"></div>
+        </div>
+      </div>
     </form>
   </section>
 </main>

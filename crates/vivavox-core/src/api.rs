@@ -1,9 +1,9 @@
 //! The HTTP API and the web page.
 
 use crate::config::{Config, ConfigPatch};
-use crate::recorder::{Event, Recorder};
+use crate::recorder::{Event, FileError, Recorder};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
+use tower::ServiceExt;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -27,6 +28,10 @@ pub fn router(recorder: Arc<Recorder>) -> Router {
         .route("/stop", post(stop).get(stop))
         .route("/devices", get(devices))
         .route("/recordings", get(recordings))
+        .route(
+            "/recordings/{name}",
+            get(download_recording).delete(delete_recording),
+        )
         .route(
             "/config",
             get(get_config).put(put_config).patch(patch_config),
@@ -126,8 +131,44 @@ async fn status(State(st): State<AppState>) -> Response {
     Json(st.recorder.status()).into_response()
 }
 
-async fn start(State(st): State<AppState>) -> Response {
-    match st.recorder.start().await {
+/// The name for this one recording: `?name=` or a JSON body `{"name": "..."}`.
+fn start_name(q: &HashMap<String, String>, body: &str) -> Result<Option<String>, Response> {
+    if let Some(n) = q.get("name") {
+        return Ok(Some(n.clone()));
+    }
+    if body.trim().is_empty() {
+        return Ok(None);
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Body {
+        name: Option<String>,
+    }
+    match serde_json::from_str::<Body>(body) {
+        Ok(b) => Ok(b.name),
+        Err(e) => Err(err(StatusCode::BAD_REQUEST, format!("bad body: {e}"))),
+    }
+}
+
+async fn start(
+    State(st): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+    body: String,
+) -> Response {
+    let name = match start_name(&q, &body) {
+        Ok(n) => n.filter(|n| !n.is_empty()),
+        Err(r) => return r,
+    };
+    if let Some(n) = &name {
+        if let Err(e) = crate::config::validate_pattern(n) {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error": "invalid name", "problems": [e.replace("filename_pattern", "name")]})),
+            )
+                .into_response();
+        }
+    }
+    match st.recorder.start_named(name).await {
         Ok((status, started)) => {
             Json(json!({"started": started, "status": status})).into_response()
         }
@@ -160,6 +201,44 @@ async fn recordings(State(st): State<AppState>) -> Response {
         Ok(Ok(d)) => Json(json!({"recordings": d})).into_response(),
         Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+fn file_error(e: FileError) -> Response {
+    match e {
+        FileError::NotFound => err(StatusCode::NOT_FOUND, "no such recording"),
+        FileError::Busy => err(
+            StatusCode::CONFLICT,
+            "that recording is being made now; stop it first",
+        ),
+        FileError::Other(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+    }
+}
+
+/// GET /recordings/{name} sends the file itself. Part of a file can be asked for
+/// with a Range header, so a player can skip about in it.
+async fn download_recording(
+    State(st): State<AppState>,
+    Path(name): Path<String>,
+    req: Request,
+) -> Response {
+    let path = match st.recorder.recording_path(&name) {
+        Ok(p) => p,
+        Err(e) => return file_error(e),
+    };
+    match tower_http::services::ServeFile::new(path)
+        .oneshot(req)
+        .await
+    {
+        Ok(res) => res.map(axum::body::Body::new),
+        Err(never) => match never {},
+    }
+}
+
+async fn delete_recording(State(st): State<AppState>, Path(name): Path<String>) -> Response {
+    match st.recorder.delete_recording(&name) {
+        Ok(()) => Json(json!({"deleted": name})).into_response(),
+        Err(e) => file_error(e),
     }
 }
 
@@ -221,8 +300,18 @@ async fn events(State(st): State<AppState>, ws: WebSocketUpgrade) -> Response {
     ws.on_upgrade(move |socket| events_socket(socket, st.recorder))
 }
 
+/// Counts a connection to /events for as long as it lasts.
+struct Listener(Arc<Recorder>);
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.0.listener_left();
+    }
+}
+
 async fn events_socket(mut socket: WebSocket, rec: Arc<Recorder>) {
     let mut rx = rec.subscribe();
+    rec.listener_joined();
+    let _listener = Listener(rec.clone());
     let first = Event::State {
         status: rec.status(),
     };

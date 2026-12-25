@@ -1,15 +1,16 @@
 //! The recorder: owns the current recording, talks to an AudioSource and to ffmpeg.
 
 use crate::cleanup;
-use crate::config::{Config, Format};
+use crate::config::{Config, Format, WebhookEvent};
 use crate::source::{peak, AudioSource, CaptureEvent, CaptureSpec, DeviceInfo, LevelMeter};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::broadcast;
 
@@ -55,6 +56,12 @@ pub struct Status {
     pub device: String,
     pub format: Format,
     pub source: &'static str,
+    /// True while the input is open only to show its level.
+    pub monitoring: bool,
+    /// Why the input could not be opened to show its level.
+    pub input_error: Option<String>,
+    /// True in the desktop app, false when running headless.
+    pub desktop: bool,
     pub version: &'static str,
     pub last_recording: Option<FinishedRecording>,
     pub last_error: Option<String>,
@@ -74,9 +81,33 @@ pub struct RecordingEntry {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    State { status: Status },
-    Level { level: f32 },
-    Finished { recording: FinishedRecording },
+    State {
+        status: Status,
+    },
+    Level {
+        level: f32,
+    },
+    Finished {
+        recording: FinishedRecording,
+    },
+    /// The settings changed.
+    Config,
+}
+
+/// Why a recording could not be fetched or deleted.
+#[derive(Debug)]
+pub enum FileError {
+    NotFound,
+    /// It is the recording being made now.
+    Busy,
+    Other(anyhow::Error),
+}
+
+/// The input held open only to show its level.
+struct Monitor {
+    key: String,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 struct Active {
@@ -88,6 +119,8 @@ struct Active {
     stop_tx: std::sync::mpsc::Sender<()>,
     done_rx: tokio::sync::oneshot::Receiver<FinishedRecording>,
     warning: Option<String>,
+    voice_cleanup: bool,
+    raw_path: Option<PathBuf>,
 }
 
 struct Inner {
@@ -106,6 +139,14 @@ pub struct Recorder {
     events: broadcast::Sender<Event>,
     /// Overrides max_minutes, for tests.
     max_override: Mutex<Option<Duration>>,
+    monitor: Mutex<Option<Monitor>>,
+    monitoring: AtomicBool,
+    input_error: Arc<Mutex<Option<String>>>,
+    /// Pages and programs connected to /events.
+    listeners: AtomicUsize,
+    /// True from the moment a start is asked for until it has succeeded or failed.
+    starting: AtomicBool,
+    desktop: AtomicBool,
 }
 
 impl Recorder {
@@ -124,7 +165,126 @@ impl Recorder {
             level: LevelMeter::default(),
             events,
             max_override: Mutex::new(None),
+            monitor: Mutex::new(None),
+            monitoring: AtomicBool::new(false),
+            input_error: Arc::new(Mutex::new(None)),
+            listeners: AtomicUsize::new(0),
+            starting: AtomicBool::new(false),
+            desktop: AtomicBool::new(false),
         })
+    }
+
+    /// Says this is the desktop app, so the page offers what only it can do.
+    pub fn set_desktop(&self, yes: bool) {
+        self.desktop.store(yes, Ordering::SeqCst);
+    }
+
+    /// A page or program has connected to /events. The input level is shown
+    /// while not recording only when someone is there to see it.
+    pub fn listener_joined(self: &Arc<Self>) {
+        self.listeners.fetch_add(1, Ordering::SeqCst);
+        self.sync_monitor_soon();
+    }
+
+    pub fn listener_left(self: &Arc<Self>) {
+        self.listeners.fetch_sub(1, Ordering::SeqCst);
+        self.sync_monitor_soon();
+    }
+
+    fn sync_monitor_soon(self: &Arc<Self>) {
+        let me = self.clone();
+        std::thread::spawn(move || me.sync_monitor());
+    }
+
+    /// Opens or closes the input for the level meter, to match the settings and
+    /// what is going on. Blocks until an input being closed is closed.
+    fn sync_monitor(self: &Arc<Self>) {
+        let cfg = self.config();
+        let want = cfg.monitor
+            && self.listeners.load(Ordering::SeqCst) > 0
+            && !self.starting.load(Ordering::SeqCst)
+            && !self.is_recording();
+        let key = format!(
+            "{}|{:?}|{}|{}",
+            cfg.device, cfg.input_channels, cfg.channels, cfg.sample_rate
+        );
+        let mut slot = self.monitor.lock().unwrap();
+        if want && slot.as_ref().is_some_and(|m| m.key == key) {
+            return;
+        }
+        if let Some(mut old) = slot.take() {
+            old.stop.store(true, Ordering::SeqCst);
+            if let Some(t) = old.thread.take() {
+                let _ = t.join();
+            }
+            self.monitoring.store(false, Ordering::SeqCst);
+            *self.input_error.lock().unwrap() = None;
+            if !self.is_recording() {
+                self.level.set(0.0);
+            }
+        }
+        if !want {
+            return;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let spec = capture_spec(&cfg);
+        let (source, level, events) =
+            (self.source.clone(), self.level.clone(), self.events.clone());
+        let (flag, input_error) = (stop.clone(), self.input_error.clone());
+        let me: Weak<Recorder> = Arc::downgrade(self);
+        let tell = move || {
+            if let Some(me) = me.upgrade() {
+                me.emit_state();
+            }
+        };
+        self.monitoring.store(true, Ordering::SeqCst);
+        let thread = std::thread::spawn(move || {
+            while !flag.load(Ordering::SeqCst) {
+                match source.start(&spec) {
+                    Ok(capture) => {
+                        if input_error.lock().unwrap().take().is_some() {
+                            tell();
+                        }
+                        let mut last = Instant::now();
+                        loop {
+                            if flag.load(Ordering::SeqCst) {
+                                return;
+                            }
+                            match capture.rx.recv_timeout(Duration::from_millis(100)) {
+                                Ok(CaptureEvent::Samples(s)) => {
+                                    level.set(peak(&s).max(level.get() * 0.8));
+                                }
+                                Ok(CaptureEvent::Error(e)) => {
+                                    *input_error.lock().unwrap() = Some(e);
+                                    break;
+                                }
+                                Err(RecvTimeoutError::Timeout) => {}
+                                Err(RecvTimeoutError::Disconnected) => break,
+                            }
+                            if last.elapsed() >= Duration::from_millis(100) {
+                                let _ = events.send(Event::Level { level: level.get() });
+                                last = Instant::now();
+                            }
+                        }
+                    }
+                    Err(e) => *input_error.lock().unwrap() = Some(format!("{e:#}")),
+                }
+                level.set(0.0);
+                tell();
+                // Try again in a while: the device may be plugged back in.
+                for _ in 0..30 {
+                    if flag.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+        *slot = Some(Monitor {
+            key,
+            stop,
+            thread: Some(thread),
+        });
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
@@ -150,11 +310,15 @@ impl Recorder {
 
     /// Validates, saves and applies a new config. Refused while recording if it
     /// would change how the current recording is captured; other fields apply.
-    pub fn set_config(&self, new: Config) -> Result<Config> {
+    pub fn set_config(self: &Arc<Self>, new: Config) -> Result<Config> {
         new.validate().map_err(|e| anyhow!(e.join("; ")))?;
-        let mut inner = self.inner.lock().unwrap();
-        crate::config::save(&self.config_path, &new)?;
-        inner.config = new.clone();
+        {
+            let mut inner = self.inner.lock().unwrap();
+            crate::config::save(&self.config_path, &new)?;
+            inner.config = new.clone();
+        }
+        let _ = self.events.send(Event::Config);
+        self.sync_monitor_soon();
         Ok(new)
     }
 
@@ -164,6 +328,7 @@ impl Recorder {
 
     pub fn status(&self) -> Status {
         let inner = self.inner.lock().unwrap();
+        let monitoring = self.monitoring.load(Ordering::SeqCst);
         let (state, file, started_at, elapsed) = match &inner.active {
             Some(a) => (
                 "recording",
@@ -179,7 +344,7 @@ impl Recorder {
             file,
             started_at,
             elapsed_seconds: (elapsed * 10.0).round() / 10.0,
-            level: if inner.active.is_some() {
+            level: if inner.active.is_some() || monitoring {
                 self.level.get()
             } else {
                 0.0
@@ -187,6 +352,9 @@ impl Recorder {
             device: inner.config.device.clone(),
             format: inner.config.format,
             source: self.source.kind(),
+            monitoring,
+            input_error: self.input_error.lock().unwrap().clone(),
+            desktop: self.desktop.load(Ordering::SeqCst),
             version: VERSION,
             last_recording: inner.last_recording.clone(),
             last_error: inner.last_error.clone(),
@@ -202,6 +370,16 @@ impl Recorder {
     /// Starts recording. If already recording, does nothing and returns the status.
     /// Returns (status, started_now).
     pub async fn start(self: &Arc<Self>) -> Result<(Status, bool)> {
+        self.start_named(None).await
+    }
+
+    /// As `start`, with a file name for this one recording in place of
+    /// filename_pattern. The name may use the same placeholders.
+    pub async fn start_named(self: &Arc<Self>, name: Option<String>) -> Result<(Status, bool)> {
+        if let Some(n) = &name {
+            crate::config::validate_pattern(n)
+                .map_err(|e| anyhow!(e.replace("filename_pattern", "name")))?;
+        }
         let _guard = self.op.lock().await;
         {
             let inner = self.inner.lock().unwrap();
@@ -212,26 +390,81 @@ impl Recorder {
         }
         let cfg = self.config();
         let me = self.clone();
-        let result = tokio::task::spawn_blocking(move || me.begin(&cfg)).await?;
+        self.starting.store(true, Ordering::SeqCst);
+        let result = tokio::task::spawn_blocking(move || {
+            // The level meter's hold on the input is let go first.
+            me.sync_monitor();
+            me.begin(&cfg, name.as_deref())
+        })
+        .await;
+        let result = match result {
+            Ok(r) => r,
+            Err(e) => Err(anyhow!("the start was interrupted: {e}")),
+        };
         match result {
             Ok(active) => {
+                let started = serde_json::json!({
+                    "path": active.final_path,
+                    "name": file_name(&active.final_path),
+                    "format": active.format,
+                    "started_at": active.started_wall.to_rfc3339(),
+                    "voice_cleanup": active.voice_cleanup,
+                    "raw_path": active.raw_path,
+                });
                 {
                     let mut inner = self.inner.lock().unwrap();
                     inner.last_error = active.warning.clone();
                     inner.active = Some(active);
                 }
+                self.starting.store(false, Ordering::SeqCst);
                 self.emit_state();
+                self.webhook(
+                    WebhookEvent::RecordingStarted,
+                    serde_json::json!({"recording": started}),
+                );
                 Ok((self.status(), true))
             }
             Err(e) => {
-                self.inner.lock().unwrap().last_error = Some(format!("{e:#}"));
+                let msg = format!("{e:#}");
+                self.inner.lock().unwrap().last_error = Some(msg.clone());
+                self.starting.store(false, Ordering::SeqCst);
+                self.sync_monitor_soon();
                 self.emit_state();
+                self.webhook(
+                    WebhookEvent::RecordingFailed,
+                    serde_json::json!({"error": msg, "recording": null}),
+                );
                 Err(e)
             }
         }
     }
 
-    fn begin(self: &Arc<Self>, cfg: &Config) -> Result<Active> {
+    /// Sends one event to the webhook, if a webhook is set and wants that event.
+    fn webhook(
+        &self,
+        event: WebhookEvent,
+        mut body: serde_json::Value,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        let cfg = self.config();
+        if cfg.webhook_url.is_empty() || !cfg.webhook_events.contains(&event) {
+            return None;
+        }
+        body["event"] = serde_json::json!(event);
+        let url = cfg.webhook_url;
+        Some(tokio::spawn(async move {
+            let client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(15))
+                .build();
+            if let Ok(c) = client {
+                match c.post(&url).json(&body).send().await {
+                    Ok(r) => tracing::info!("webhook {url} answered {}", r.status()),
+                    Err(e) => tracing::warn!("webhook {url} failed: {e}"),
+                }
+            }
+        }))
+    }
+
+    fn begin(self: &Arc<Self>, cfg: &Config, name: Option<&str>) -> Result<Active> {
         // Absolute, because ffmpeg may be run from another folder (see below).
         let output_dir = std::path::absolute(&cfg.output_dir)
             .with_context(|| format!("output folder {}", cfg.output_dir.display()))?;
@@ -267,7 +500,10 @@ impl Recorder {
         let keep_raw = cleanup_dir.is_some() && cfg.keep_raw;
 
         let now = chrono::Local::now();
-        let stem = cfg.render_filename(now);
+        let stem = match name {
+            Some(n) => crate::config::render_pattern(n, now),
+            None => cfg.render_filename(now),
+        };
         let ext = cfg.format.extension();
         let taken = |p: &Path| p.exists() || part_path_for(p).exists();
         let mut final_path = output_dir.join(format!("{stem}.{ext}"));
@@ -279,13 +515,18 @@ impl Recorder {
         let raw_path = keep_raw.then(|| raw_path_for(&final_path));
         let part_path = part_path_for(&final_path);
 
+        // What the device gives may not be the rate asked for; ffmpeg converts.
+        let spec = capture_spec(cfg);
+        let capture_rate = self.source.capture_rate(&spec)?;
+        let rate_out = ["-ar".to_string(), cfg.sample_rate.to_string()];
+
         let mut cmd = Command::new(&ffmpeg);
         cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
             .args([
                 "-f",
                 "f32le",
                 "-ar",
-                &cfg.sample_rate.to_string(),
+                &capture_rate.to_string(),
                 "-ac",
                 &cfg.channels.to_string(),
                 "-i",
@@ -293,17 +534,17 @@ impl Recorder {
             ]);
         if let Some(raw) = &raw_path {
             cmd.args(["-map", "0:a"])
+                .args(&rate_out)
                 .args(codec_args(cfg))
                 .arg(part_path_for(raw));
         }
         cmd.args(["-map", "0:a"]);
         if let Some(dir) = &cleanup_dir {
             // The filter names its model relative to this folder.
-            cmd.current_dir(dir)
-                .args(["-af", cleanup::FILTERS])
-                .args(["-ar", &cfg.sample_rate.to_string()]);
+            cmd.current_dir(dir).args(["-af", cleanup::FILTERS]);
         }
-        cmd.args(codec_args(cfg))
+        cmd.args(&rate_out)
+            .args(codec_args(cfg))
             .arg(&part_path)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -337,11 +578,9 @@ impl Recorder {
         // The capture is opened on the writer thread and stays there, because on
         // macOS a cpal stream cannot be moved to another thread.
         let source = self.source.clone();
-        let spec = CaptureSpec {
-            device: cfg.device.clone(),
-            channels: cfg.channels,
-            sample_rate: cfg.sample_rate,
-        };
+        let runtime = tokio::runtime::Handle::current();
+        let me: Weak<Recorder> = Arc::downgrade(self);
+        let kept_raw = raw_path.clone();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<std::result::Result<(), String>>();
         std::thread::spawn(move || {
             let capture = match source.start(&spec) {
@@ -443,7 +682,19 @@ impl Recorder {
                 warning: thread_warning,
             };
             level.set(0.0);
+            let failed = finished.error.is_some();
             let _ = done_tx.send(finished);
+            // A recording that ended by itself (the device went away, ffmpeg
+            // died) is closed here; nobody else will come to stop it.
+            if failed {
+                if let Some(me) = me.upgrade() {
+                    runtime.spawn(async move {
+                        if me.started_instant() == Some(started) {
+                            let _ = me.stop_with(StopReason::Error).await;
+                        }
+                    });
+                }
+            }
         });
 
         match ready_rx.recv_timeout(Duration::from_secs(15)) {
@@ -481,6 +732,8 @@ impl Recorder {
             stop_tx,
             done_rx,
             warning,
+            voice_cleanup,
+            raw_path: kept_raw,
         })
     }
 
@@ -527,29 +780,64 @@ impl Recorder {
             recording: fin.clone(),
         });
         self.emit_state();
-        let webhook = self.config().webhook_url;
-        if !webhook.is_empty() {
-            let body = fin.clone();
-            tokio::spawn(async move {
-                let client = reqwest::Client::builder()
-                    .timeout(Duration::from_secs(15))
-                    .build();
-                if let Ok(c) = client {
-                    match c
-                        .post(&webhook)
-                        .json(
-                            &serde_json::json!({"event": "recording_finished", "recording": body}),
-                        )
-                        .send()
-                        .await
-                    {
-                        Ok(r) => tracing::info!("webhook {webhook} answered {}", r.status()),
-                        Err(e) => tracing::warn!("webhook {webhook} failed: {e}"),
-                    }
-                }
-            });
+        self.sync_monitor_soon();
+        let sent = if fin.reason == StopReason::Error {
+            self.webhook(
+                WebhookEvent::RecordingFailed,
+                serde_json::json!({"error": fin.error, "recording": fin}),
+            )
+        } else {
+            self.webhook(
+                WebhookEvent::RecordingFinished,
+                serde_json::json!({"recording": fin}),
+            )
+        };
+        // The program is about to end: give the webhook a moment to go out.
+        if let (StopReason::Shutdown, Some(sent)) = (reason, sent) {
+            let _ = tokio::time::timeout(Duration::from_secs(5), sent).await;
         }
         Ok((self.status(), Some(fin)))
+    }
+
+    /// The names of the files being written now.
+    fn busy_names(&self) -> Vec<String> {
+        let inner = self.inner.lock().unwrap();
+        let Some(a) = &inner.active else {
+            return Vec::new();
+        };
+        let mut v = vec![file_name(&a.final_path), file_name(&a.part_path)];
+        if let Some(raw) = &a.raw_path {
+            v.push(file_name(raw));
+            v.push(file_name(&part_path_for(raw)));
+        }
+        v
+    }
+
+    /// Where a recording is, by its name as listed by `recordings`.
+    pub fn recording_path(&self, name: &str) -> std::result::Result<PathBuf, FileError> {
+        let ext = Path::new(name)
+            .extension()
+            .and_then(|x| x.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if name.contains(['/', '\\']) || name.starts_with('.') || !AUDIO.contains(&ext.as_str()) {
+            return Err(FileError::NotFound);
+        }
+        let path = self.config().output_dir.join(name);
+        if !path.is_file() {
+            return Err(FileError::NotFound);
+        }
+        Ok(path)
+    }
+
+    /// Deletes a recording. The one being made now is refused.
+    pub fn delete_recording(&self, name: &str) -> std::result::Result<(), FileError> {
+        if self.busy_names().iter().any(|b| b == name) {
+            return Err(FileError::Busy);
+        }
+        let path = self.recording_path(name)?;
+        std::fs::remove_file(&path)
+            .map_err(|e| FileError::Other(anyhow!("deleting {}: {e}", path.display())))
     }
 
     pub fn recordings(&self) -> Result<Vec<RecordingEntry>> {
@@ -567,7 +855,7 @@ impl Recorder {
                 .and_then(|x| x.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            if !["wav", "flac", "mp3"].contains(&ext.as_str()) || !path.is_file() {
+            if !AUDIO.contains(&ext.as_str()) || !path.is_file() {
                 continue;
             }
             let md = e.metadata()?;
@@ -625,6 +913,23 @@ impl Recorder {
             }
         }
         recovered
+    }
+}
+
+const AUDIO: [&str; 3] = ["wav", "flac", "mp3"];
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+fn capture_spec(cfg: &Config) -> CaptureSpec {
+    CaptureSpec {
+        device: cfg.device.clone(),
+        channels: cfg.channels,
+        sample_rate: cfg.sample_rate,
+        input_channels: cfg.input_channels.clone(),
     }
 }
 

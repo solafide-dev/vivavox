@@ -11,6 +11,7 @@ anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 cpal = "0.16"
 directories = "6"

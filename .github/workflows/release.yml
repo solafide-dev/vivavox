@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to build and attach downloads to (for example v0.1.0)"
+        description: "Tag to build and attach downloads to (for example v0.3.0)"
         required: true
 
 permissions:
@@ -104,7 +104,7 @@ jobs:
 
             Its main purpose is a simple recorder that other software can drive. One example is [FreeShow](https://freeshow.app): a slide action can send a web request, so the first slide of a sermon can start the recording and the next item can stop it ([setup guide](https://github.com/solafide-dev/vivavox/blob/${{ steps.tag.outputs.tag }}/docs/freeshow.md)).
 
-            This is a pre-release.
+            This is a pre-release. What changed in each version is in the [changelog](https://github.com/solafide-dev/vivavox/blob/${{ steps.tag.outputs.tag }}/CHANGELOG.md).
 
             ## Downloads
 

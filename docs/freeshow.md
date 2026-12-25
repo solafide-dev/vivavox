@@ -5,7 +5,7 @@
 ## Setup
 
 1. Install and start VivaVox on the computer that records (see the [README](../README.md)). If FreeShow runs on the same computer, the default address `127.0.0.1:5111` is right.
-2. Check the input and levels in the VivaVox page, `http://127.0.0.1:5111/`.
+2. Check the input in the VivaVox page, `http://127.0.0.1:5111/`: the level meter moves when someone speaks into the microphone, before any recording is started.
 
 If FreeShow runs on a different computer, set `bind` to `0.0.0.0:5111`, set a `token`, restart VivaVox, and use the recording computer's network address in the URLs below, adding `?token=<token>`.
 
@@ -24,6 +24,8 @@ If FreeShow runs on a different computer, set `bind` to `0.0.0.0:5111`, set a `t
 - Method: `GET` (or `POST`)
 
 No headers or payload are needed.
+
+To give the recording a name of your own, add it to the start URL: `http://127.0.0.1:5111/start?name=sermon-{date}` saves `sermon-2026-12-20.wav`.
 
 Start and stop are safe to repeat: a second start while recording does nothing and keeps the same file, and a stop while nothing is recording does nothing. So going back to the sermon's first slide does not start a second file.
 

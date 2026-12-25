@@ -16,7 +16,7 @@ fn wants_cli() -> bool {
             i += 2;
             continue;
         }
-        if a.starts_with("--config=") || a == "--fake-audio" {
+        if a.starts_with("--config=") || a == "--fake-audio" || a == "--hidden" {
             i += 1;
             continue;
         }

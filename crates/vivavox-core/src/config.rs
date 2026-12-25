@@ -50,8 +50,23 @@ fn default_mp3_bitrate() -> u32 {
 fn default_bind() -> String {
     DEFAULT_BIND.to_string()
 }
-fn default_keep_raw() -> bool {
+fn default_true() -> bool {
     true
+}
+fn default_webhook_events() -> Vec<WebhookEvent> {
+    vec![
+        WebhookEvent::RecordingFinished,
+        WebhookEvent::RecordingFailed,
+    ]
+}
+
+/// What VivaVox can tell the webhook about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebhookEvent {
+    RecordingStarted,
+    RecordingFinished,
+    RecordingFailed,
 }
 fn default_output_dir() -> PathBuf {
     default_recordings_dir()
@@ -65,6 +80,13 @@ pub struct Config {
     /// 1 (mono) or 2 (stereo).
     #[serde(default = "default_channels")]
     pub channels: u16,
+    /// Which of the device's inputs to record, counted from 1. Empty means the
+    /// first ones.
+    #[serde(default)]
+    pub input_channels: Vec<u16>,
+    /// Show the input level while not recording, as long as a page is open.
+    #[serde(default = "default_true")]
+    pub monitor: bool,
     /// Sample rate in Hz.
     #[serde(default = "default_sample_rate")]
     pub sample_rate: u32,
@@ -77,7 +99,7 @@ pub struct Config {
     #[serde(default)]
     pub voice_cleanup: bool,
     /// With voice_cleanup on, also keep the untouched recording, as <name>-raw.
-    #[serde(default = "default_keep_raw")]
+    #[serde(default = "default_true")]
     pub keep_raw: bool,
     /// Folder recordings are written to.
     #[serde(default = "default_output_dir")]
@@ -101,6 +123,12 @@ pub struct Config {
     /// When set, a JSON POST is sent here after every recording finishes.
     #[serde(default)]
     pub webhook_url: String,
+    /// Which events are sent to webhook_url.
+    #[serde(default = "default_webhook_events")]
+    pub webhook_events: Vec<WebhookEvent>,
+    /// Desktop app only: open VivaVox, in the tray, when you sign in to the computer.
+    #[serde(default)]
+    pub start_at_login: bool,
     /// Path to ffmpeg. Empty means: beside the program, then on PATH.
     #[serde(default)]
     pub ffmpeg_path: String,
@@ -111,11 +139,13 @@ impl Default for Config {
         Self {
             device: String::new(),
             channels: default_channels(),
+            input_channels: Vec::new(),
+            monitor: true,
             sample_rate: default_sample_rate(),
             format: default_format(),
             mp3_bitrate_kbps: default_mp3_bitrate(),
             voice_cleanup: false,
-            keep_raw: default_keep_raw(),
+            keep_raw: true,
             output_dir: default_output_dir(),
             filename_pattern: default_pattern(),
             max_minutes: default_max_minutes(),
@@ -123,6 +153,8 @@ impl Default for Config {
             bind: default_bind(),
             token: String::new(),
             webhook_url: String::new(),
+            webhook_events: default_webhook_events(),
+            start_at_login: false,
             ffmpeg_path: String::new(),
         }
     }
@@ -134,6 +166,8 @@ impl Default for Config {
 pub struct ConfigPatch {
     pub device: Option<String>,
     pub channels: Option<u16>,
+    pub input_channels: Option<Vec<u16>>,
+    pub monitor: Option<bool>,
     pub sample_rate: Option<u32>,
     pub format: Option<Format>,
     pub mp3_bitrate_kbps: Option<u32>,
@@ -146,6 +180,8 @@ pub struct ConfigPatch {
     pub bind: Option<String>,
     pub token: Option<String>,
     pub webhook_url: Option<String>,
+    pub webhook_events: Option<Vec<WebhookEvent>>,
+    pub start_at_login: Option<bool>,
     pub ffmpeg_path: Option<String>,
 }
 
@@ -157,6 +193,18 @@ impl Config {
         }
         if let Some(v) = p.channels {
             c.channels = v;
+        }
+        if let Some(v) = p.input_channels {
+            c.input_channels = v;
+        }
+        if let Some(v) = p.monitor {
+            c.monitor = v;
+        }
+        if let Some(v) = p.webhook_events {
+            c.webhook_events = v;
+        }
+        if let Some(v) = p.start_at_login {
+            c.start_at_login = v;
         }
         if let Some(v) = p.sample_rate {
             c.sample_rate = v;
@@ -206,6 +254,12 @@ impl Config {
         if !(1..=2).contains(&self.channels) {
             errs.push(format!("channels must be 1 or 2, not {}", self.channels));
         }
+        if self.input_channels.iter().any(|c| !(1..=64).contains(c)) {
+            errs.push("input_channels must be numbers from 1 to 64".into());
+        }
+        if self.channels == 2 && self.input_channels.len() > 2 {
+            errs.push("input_channels can name at most two inputs for a stereo recording".into());
+        }
         if !(8_000..=192_000).contains(&self.sample_rate) {
             errs.push(format!(
                 "sample_rate must be between 8000 and 192000, not {}",
@@ -254,13 +308,18 @@ impl Config {
 
     /// Builds the file name (without extension) for a recording started at now.
     pub fn render_filename(&self, now: chrono::DateTime<chrono::Local>) -> String {
-        let date = now.format("%Y-%m-%d").to_string();
-        let time = now.format("%H-%M-%S").to_string();
-        self.filename_pattern
-            .replace("{datetime}", &format!("{date}-{time}"))
-            .replace("{date}", &date)
-            .replace("{time}", &time)
+        render_pattern(&self.filename_pattern, now)
     }
+}
+
+/// Fills {date}, {time} and {datetime} in a file name pattern.
+pub fn render_pattern(pattern: &str, now: chrono::DateTime<chrono::Local>) -> String {
+    let date = now.format("%Y-%m-%d").to_string();
+    let time = now.format("%H-%M-%S").to_string();
+    pattern
+        .replace("{datetime}", &format!("{date}-{time}"))
+        .replace("{date}", &date)
+        .replace("{time}", &time)
 }
 
 pub fn validate_pattern(p: &str) -> std::result::Result<(), String> {
@@ -355,8 +414,9 @@ mod tests {
         c.webhook_url = "ftp://x".into();
         c.max_minutes = 5000;
         c.mp3_bitrate_kbps = 100;
+        c.input_channels = vec![1, 2, 0];
         let errs = c.validate().unwrap_err();
-        assert_eq!(errs.len(), 7, "{errs:?}");
+        assert_eq!(errs.len(), 8, "{errs:?}");
     }
 
     #[test]
